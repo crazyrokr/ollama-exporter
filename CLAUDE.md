@@ -48,7 +48,7 @@ Two collection modes, both active simultaneously:
 
 ## Go Conventions
 - Minimum Go version: 1.22
-- Module path: `github.com/maravexa/ollama-exporter`
+- Module path: `github.com/crazyrokr/ollama-exporter`
 - Dependencies: ONLY `github.com/prometheus/client_golang` and stdlib
 - No global state — pass dependencies explicitly
 - Errors returned, never panicked in library code

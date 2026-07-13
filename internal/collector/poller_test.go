@@ -13,9 +13,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
-	"github.com/maravexa/ollama-exporter/internal/config"
-	"github.com/maravexa/ollama-exporter/internal/metrics"
-	"github.com/maravexa/ollama-exporter/internal/ollama"
+	"github.com/crazyrokr/ollama-exporter/internal/config"
+	"github.com/crazyrokr/ollama-exporter/internal/metrics"
+	"github.com/crazyrokr/ollama-exporter/internal/ollama"
 )
 
 // newTestPoller builds a Poller wired to a mock Ollama server.

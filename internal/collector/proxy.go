@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/maravexa/ollama-exporter/internal/config"
-	"github.com/maravexa/ollama-exporter/internal/metrics"
-	"github.com/maravexa/ollama-exporter/internal/ollama"
+	"github.com/crazyrokr/ollama-exporter/internal/config"
+	"github.com/crazyrokr/ollama-exporter/internal/metrics"
+	"github.com/crazyrokr/ollama-exporter/internal/ollama"
 )
 
 // Proxy is a transparent HTTP reverse proxy that intercepts Ollama API

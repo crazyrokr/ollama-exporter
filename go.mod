@@ -1,4 +1,4 @@
-module github.com/maravexa/ollama-exporter
+module github.com/crazyrokr/ollama-exporter
 
 go 1.26.5
 

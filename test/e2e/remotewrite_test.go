@@ -12,8 +12,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/prometheus/prompb"
 
-	"github.com/maravexa/ollama-exporter/internal/remotewrite"
-	rwtest "github.com/maravexa/ollama-exporter/internal/remotewrite/testutil"
+	"github.com/crazyrokr/ollama-exporter/internal/remotewrite"
+	rwtest "github.com/crazyrokr/ollama-exporter/internal/remotewrite/testutil"
 )
 
 func TestE2E_PushDeliversSeries(t *testing.T) {

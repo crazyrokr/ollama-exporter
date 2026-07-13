@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/maravexa/ollama-exporter/internal/ollama"
+	"github.com/crazyrokr/ollama-exporter/internal/ollama"
 )
 
 // ModelInfo holds the resolved family and quantization for a model.
