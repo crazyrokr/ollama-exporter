@@ -37,10 +37,10 @@ run: build
 	./$(BINARY_NAME)
 
 docker-build:
-	docker build -t ghcr.io/maravexa/ollama-exporter:$(VERSION) .
+	docker build -t ghcr.io/crazyrokr/ollama-exporter:$(VERSION) .
 
 docker-push: docker-build
-	docker push ghcr.io/maravexa/ollama-exporter:$(VERSION)
+	docker push ghcr.io/crazyrokr/ollama-exporter:$(VERSION)
 
 coverage: test
 	go tool cover -html=coverage.out

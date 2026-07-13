@@ -18,9 +18,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/maravexa/ollama-exporter/internal/collector"
-	"github.com/maravexa/ollama-exporter/internal/config"
-	"github.com/maravexa/ollama-exporter/internal/remotewrite"
+	"github.com/crazyrokr/ollama-exporter/internal/collector"
+	"github.com/crazyrokr/ollama-exporter/internal/config"
+	"github.com/crazyrokr/ollama-exporter/internal/remotewrite"
 )
 
 // Version is set at build time via ldflags: -X main.Version=<version>

@@ -10,7 +10,7 @@
 
 Clone and build:
 
-    git clone https://github.com/maravexa/ollama-exporter
+    git clone https://github.com/crazyrokr/ollama-exporter
     cd ollama-exporter
     make build
 

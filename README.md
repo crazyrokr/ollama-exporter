@@ -1,6 +1,6 @@
 # ollama-exporter
 
-[![CI](https://github.com/maravexa/ollama-exporter/actions/workflows/ci.yaml/badge.svg)](https://github.com/maravexa/ollama-exporter/actions/workflows/ci.yaml)
+[![CI](https://github.com/crazyrokr/ollama-exporter/actions/workflows/ci.yaml/badge.svg)](https://github.com/crazyrokr/ollama-exporter/actions/workflows/ci.yaml)
 
 A production-grade Go Prometheus exporter for [Ollama](https://ollama.com) LLM inference.
 
@@ -99,7 +99,7 @@ Full reference: [docs/metrics.md](docs/metrics.md)
 ### Binary
 
 ```bash
-go install github.com/maravexa/ollama-exporter/cmd/exporter@latest
+go install github.com/crazyrokr/ollama-exporter/cmd/exporter@latest
 ollama-exporter --ollama-url http://localhost:11434 --listen :9400
 ```
 
@@ -120,7 +120,7 @@ docker run -d \
   --add-host=host.docker.internal:host-gateway \
   -e OLLAMA_URL=http://host.docker.internal:11434 \
   -p 9400:9400 -p 9401:9401 \
-  ghcr.io/maravexa/ollama-exporter:latest
+  ghcr.io/crazyrokr/ollama-exporter:latest
 ```
 
 macOS / Windows (host.docker.internal resolves automatically):
@@ -129,7 +129,7 @@ macOS / Windows (host.docker.internal resolves automatically):
 docker run -d \
   -e OLLAMA_URL=http://host.docker.internal:11434 \
   -p 9400:9400 -p 9401:9401 \
-  ghcr.io/maravexa/ollama-exporter:latest
+  ghcr.io/crazyrokr/ollama-exporter:latest
 ```
 
 Or use your host's LAN IP directly (works everywhere):
@@ -138,7 +138,7 @@ Or use your host's LAN IP directly (works everywhere):
 docker run -d \
   -e OLLAMA_URL=http://192.168.1.x:11434 \
   -p 9400:9400 -p 9401:9401 \
-  ghcr.io/maravexa/ollama-exporter:latest
+  ghcr.io/crazyrokr/ollama-exporter:latest
 ```
 
 Port reference:

@@ -1,6 +1,6 @@
 [Unit]
 Description=Ollama Prometheus Exporter
-Documentation=https://github.com/maravexa/ollama-exporter
+Documentation=https://github.com/crazyrokr/ollama-exporter
 After=network-online.target
 Wants=network-online.target
 

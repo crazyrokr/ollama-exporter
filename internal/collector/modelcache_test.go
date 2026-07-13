@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/maravexa/ollama-exporter/internal/ollama"
+	"github.com/crazyrokr/ollama-exporter/internal/ollama"
 )
 
 func newMockShowServer(t *testing.T, resp ollama.ShowResponse, callCount *atomic.Int32) *httptest.Server {
