@@ -1,3 +1,7 @@
+# To use environment variables instead of a mounted config file, pass them as env vars.
+# All settings are configurable: OLLAMA_URL, LISTEN_ADDR, LOG_LEVEL, POLL_INTERVAL,
+# PROXY_ENABLED, PROXY_LISTEN_ADDR, GPU_ENABLED, METRICS_ENDPOINT_ENABLED,
+# DEBUG_LOG_REQUESTS, DEBUG_ENABLE_STACKTRACES — see ollama-exporter.yml.example.
 services:
   ollama-exporter:
     build: .
@@ -6,6 +10,9 @@ services:
       - "9401:9401"   # proxy
     environment:
       OLLAMA_URL: "http://host.docker.internal:11434"
+      # LOG_LEVEL: "debug"          # uncomment to see debug logs
+      # DEBUG_LOG_REQUESTS: "true"  # uncomment for request/response body logging
+      # DEBUG_ENABLE_STACKTRACES: "true" # uncomment for stack traces on errors
     restart: unless-stopped
 
   prometheus:

@@ -263,3 +263,117 @@ debug:
 		t.Error("Debug.LogRequests should be parsed correctly despite unknown key")
 	}
 }
+
+func TestLoad_EnvVarOverwritesYAML(t *testing.T) {
+	yaml := `
+ollama_url: "http://yaml:11434"
+listen_addr: ":9400"
+log_level: "info"
+poll_interval: "15s"
+proxy:
+  enabled: false
+  listen_addr: ":9401"
+gpu:
+  enabled: false
+debug:
+  log_requests: false
+`
+	path := writeTemp(t, yaml)
+
+	t.Setenv("OLLAMA_URL", "http://envvar:11434")
+	t.Setenv("LOG_LEVEL", "debug")
+	t.Setenv("POLL_INTERVAL", "30s")
+	t.Setenv("PROXY_ENABLED", "true")
+	t.Setenv("GPU_ENABLED", "true")
+	t.Setenv("DEBUG_LOG_REQUESTS", "true")
+	t.Setenv("DEBUG_ENABLE_STACKTRACES", "true")
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Overridden by env vars
+	if cfg.OllamaURL != "http://envvar:11434" {
+		t.Errorf("OllamaURL = %q, want http://envvar:11434", cfg.OllamaURL)
+	}
+	if cfg.LogLevel != "debug" {
+		t.Errorf("LogLevel = %q, want debug", cfg.LogLevel)
+	}
+	if cfg.PollInterval != 30*time.Second {
+		t.Errorf("PollInterval = %v, want 30s", cfg.PollInterval)
+	}
+	if !cfg.Proxy.Enabled {
+		t.Error("Proxy.Enabled should be true via PROXY_ENABLED")
+	}
+	if cfg.Proxy.ListenAddr != ":9401" {
+		t.Errorf("Proxy.ListenAddr = %q, want :9401 (YAML value)", cfg.Proxy.ListenAddr)
+	}
+	if !cfg.GPU.Enabled {
+		t.Error("GPU.Enabled should be true via GPU_ENABLED")
+	}
+	if !cfg.Debug.LogRequests {
+		t.Error("Debug.LogRequests should be true via DEBUG_LOG_REQUESTS")
+	}
+	if !cfg.Debug.EnableStacktraces {
+		t.Error("Debug.EnableStacktraces should be true via DEBUG_ENABLE_STACKTRACES")
+	}
+}
+
+func TestLoad_EnvVarListensAddrOverride(t *testing.T) {
+	yaml := `listen_addr: ":9400"`
+	path := writeTemp(t, yaml)
+
+	t.Setenv("LISTEN_ADDR", ":9500")
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.ListenAddr != ":9500" {
+		t.Errorf("ListenAddr = %q, want :9500", cfg.ListenAddr)
+	}
+}
+
+func TestLoad_EnvVarInvalidPollInterval(t *testing.T) {
+	path := writeTemp(t, "ollama_url: http://localhost:11434")
+	t.Setenv("POLL_INTERVAL", "not-a-duration")
+
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("expected error for invalid POLL_INTERVAL env var")
+	}
+	if !strings.Contains(err.Error(), "poll_interval env var") {
+		t.Errorf("error should mention poll_interval env var, got: %v", err)
+	}
+}
+
+func TestLoad_EnvVarInvalidBool(t *testing.T) {
+	path := writeTemp(t, "ollama_url: http://localhost:11434")
+	t.Setenv("PROXY_ENABLED", "maybe")
+
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("expected error for invalid PROXY_ENABLED env var")
+	}
+	if !strings.Contains(err.Error(), "proxy_enabled env var") {
+		t.Errorf("error should mention proxy_enabled env var, got: %v", err)
+	}
+}
+
+func TestLoad_EnvVarOverridesMissingYAML(t *testing.T) {
+	path := writeTemp(t, `ollama_url: "http://localhost:11434"`)
+	t.Setenv("LOG_LEVEL", "debug")
+	t.Setenv("DEBUG_LOG_REQUESTS", "true")
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.LogLevel != "debug" {
+		t.Error("LogLevels should be set from env var even when not in YAML")
+	}
+	if !cfg.Debug.LogRequests {
+		t.Error("Debug.LogRequests should be true from env var")
+	}
+}

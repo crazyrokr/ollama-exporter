@@ -156,6 +156,56 @@ func Load(path string) (*Config, error) {
 		cfg.ListenAddr = v
 	}
 
+	// Environment variable overrides — applied after YAML so they take precedence.
+	if v := os.Getenv("LOG_LEVEL"); v != "" {
+		cfg.LogLevel = v
+	}
+	if v := os.Getenv("POLL_INTERVAL"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return nil, fmt.Errorf("poll_interval env var: %w", err)
+		}
+		cfg.PollInterval = d
+	}
+	if v := os.Getenv("PROXY_ENABLED"); v != "" {
+		val, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("proxy_enabled env var: %w", err)
+		}
+		cfg.Proxy.Enabled = val
+	}
+	if v := os.Getenv("PROXY_LISTEN_ADDR"); v != "" {
+		cfg.Proxy.ListenAddr = v
+	}
+	if v := os.Getenv("GPU_ENABLED"); v != "" {
+		val, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("gpu_enabled env var: %w", err)
+		}
+		cfg.GPU.Enabled = val
+	}
+	if v := os.Getenv("METRICS_ENDPOINT_ENABLED"); v != "" {
+		val, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("metrics_endpoint_enabled env var: %w", err)
+		}
+		cfg.MetricsEndpoint.Enabled = val
+	}
+	if v := os.Getenv("DEBUG_LOG_REQUESTS"); v != "" {
+		val, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("debug_log_requests env var: %w", err)
+		}
+		cfg.Debug.LogRequests = val
+	}
+	if v := os.Getenv("DEBUG_ENABLE_STACKTRACES"); v != "" {
+		val, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("debug_enable_stacktraces env var: %w", err)
+		}
+		cfg.Debug.EnableStacktraces = val
+	}
+
 	// Honor MetricsEndpoint.ListenAddress as the canonical listener; if a
 	// caller only set the legacy ListenAddr we mirror it through.
 	if cfg.MetricsEndpoint.ListenAddress == "" {
