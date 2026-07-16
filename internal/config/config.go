@@ -130,7 +130,6 @@ type DebugConfig struct {
 	EnableStacktraces bool // include Go stack traces on error-level logs
 }
 
-
 // Load reads configuration from path, applies env-var overrides, and
 // validates the result. A missing file is not fatal — defaults are used.
 func Load(path string) (*Config, error) {

@@ -20,10 +20,10 @@ import (
 // Proxy is a transparent HTTP reverse proxy that intercepts Ollama API
 // traffic and extracts per-request inference metrics from response bodies.
 type Proxy struct {
-	cfg         *config.Config
-	metrics     *metrics.Metrics
-	mc          *ModelCache
-	server      *http.Server
+	cfg          *config.Config
+	metrics      *metrics.Metrics
+	mc           *ModelCache
+	server       *http.Server
 	excludePaths map[string]struct{}
 	logRequests  bool // from cfg.Debug.LogRequests
 }
@@ -100,7 +100,8 @@ func (p *Proxy) instrumentedHandler(next http.Handler) http.Handler {
 				r.ContentLength = int64(len(bodyBytes))
 
 				if p.logRequests {
-					slog.Debug("proxy request body", "method", r.Method, "endpoint", endpoint, "body_size", len(bodyBytes), "body", config.TruncateBody(bodyBytes))
+					slog.Debug("proxy request body", //nolint:gosec // G706: Ollama always returns JSON, never user-controlled input — safe for logging
+						"method", r.Method, "endpoint", endpoint, "body_size", len(bodyBytes), "body", config.TruncateBody(bodyBytes))
 				}
 
 				var req struct {

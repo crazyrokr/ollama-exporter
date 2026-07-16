@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"context"
 	"log/slog"
 	"runtime/debug"
@@ -49,22 +48,4 @@ func TruncateBody(body []byte) string {
 		return string(body)
 	}
 	return string(body[:MaxBodyLogLen]) + "\n[... truncated, " + strconv.Itoa(len(body)) + " bytes total]"
-}
-
-// bodyAttrs returns slog attributes for logging an HTTP body at debug level:
-// the full (or truncated) content and the original byte count. When truncation
-// is needed a bytes.Buffer is returned so it can be used directly as a string
-// value without an extra allocation; otherwise the buffer is nil.
-func bodyAttrs(body []byte) (string, *bytes.Buffer, int) {
-	buf := (*bytes.Buffer)(nil)
-	if len(body) <= MaxBodyLogLen {
-		return string(body), nil, len(body)
-	}
-	buf = &bytes.Buffer{}
-	_, _ = buf.WriteString(string(body[:MaxBodyLogLen]))
-	_ = buf.WriteByte('\n')
-	buf.WriteString("[... truncated, ")
-	buf.Write(strconv.AppendInt(nil, int64(len(body)), 10))
-	buf.WriteString(" bytes total]")
-	return "", buf, len(body)
 }

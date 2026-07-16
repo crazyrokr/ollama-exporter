@@ -80,7 +80,10 @@ func (c *Client) Show(ctx context.Context, model string) (*ShowResponse, error) 
 	}
 
 	if c.logRequests {
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody, rerr := io.ReadAll(resp.Body)
+		if rerr != nil {
+			return nil, fmt.Errorf("read response for logging: %w", rerr)
+		}
 		slog.Debug("ollama response body", "path", "/api/show", "body_size", len(respBody))
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
 	}
@@ -107,7 +110,7 @@ func get[T any](ctx context.Context, c *Client, path string) (*T, error) {
 	}
 
 	if c.logRequests {
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody, _ := io.ReadAll(resp.Body) // nolint:errcheck // logging must not break the core path — if we can't read for debug logging, continue to decode anyway
 		slog.Debug("ollama response body", "path", path, "body_size", len(respBody))
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
 	}
