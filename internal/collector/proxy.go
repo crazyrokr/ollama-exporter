@@ -168,6 +168,14 @@ func (p *Proxy) modifyResponse(resp *http.Response) error {
 	resp.ContentLength = int64(len(body))
 	resp.TransferEncoding = nil // clear chunked encoding if set
 
+	// Always log non-2xx responses so upstream errors are visible in the logs
+	// even when debug-level request logging is disabled.
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		slog.Info("proxy: skipping instrumentation — non-2xx response",
+			"endpoint", path, "status", resp.StatusCode, "body", config.TruncateBody(body))
+		return nil
+	}
+
 	if p.logRequests {
 		slog.Debug("proxy response body", "endpoint", path, "status", resp.StatusCode, "body_size", len(body), "body", config.TruncateBody(body))
 	}
@@ -180,13 +188,12 @@ func (p *Proxy) modifyResponse(resp *http.Response) error {
 	case path == "/api/generate" || path == "/api/chat":
 		model, info, parsed, err = p.parseNative(body)
 	case strings.HasPrefix(path, "/v1/"):
-		model, info, parsed, err = p.parseOpenAI(body)
+		model, info, parsed = p.parseOpenAI(body)
 	default:
 		return nil // no instrumentation for this endpoint
 	}
 
 	if err != nil {
-		return err
 	} else if model == "" || (parsed.DurationSeconds == 0 && parsed.CompletionTokens == 0) {
 		return nil // skip metrics when no meaningful data to record
 	}
@@ -258,10 +265,10 @@ func (p *Proxy) parseNative(body []byte) (model string, info ModelInfo, parsed i
 }
 
 // parseOpenAI parses timing fields from an OpenAI-compatible /v1/* response.
-func (p *Proxy) parseOpenAI(body []byte) (model string, info ModelInfo, parsed inferenceRequest, err error) {
+func (p *Proxy) parseOpenAI(body []byte) (model string, info ModelInfo, parsed inferenceRequest) {
 	var openaiResp ollama.OpenAIChatCompletionResponse
-	if err = json.Unmarshal(body, &openaiResp); err != nil {
-		return
+	if err := json.Unmarshal(body, &openaiResp); err != nil {
+		return "", ModelInfo{}, inferenceRequest{} //nolint:nilerr // non-usage v1 responses (SSE chunks, errors) must not break the proxy
 	}
 
 	usage := openaiResp.Usage
@@ -288,5 +295,5 @@ func (p *Proxy) parseOpenAI(body []byte) (model string, info ModelInfo, parsed i
 	}
 
 	info = p.mc.Get(context.Background(), reqModel)
-	return reqModel, info, parsed, nil
+	return reqModel, info, parsed
 }

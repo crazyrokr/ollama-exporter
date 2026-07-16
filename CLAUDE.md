@@ -83,7 +83,7 @@ ollama-exporter/
 │   └── config/
 │       └── config.go           # Config loading and validation
 ├── deploy/
-│   ├── prometheus/
+│   ├── prometheus/make
 │   │   └── ollama-exporter.yml # Scrape config snippet
 │   └── grafana/
 │       └── dashboard.json      # Starter Grafana dashboard
@@ -95,7 +95,7 @@ ollama-exporter/
 - Unit tests for: metric derivation math, model name parsing, config validation
 - Integration test: spin up mock Ollama HTTP server, assert metric output
 - No test file imports production dependencies not in go.mod
-- Run with: `go test ./...`
+- Run with: `make ci`
 
 ## Security Properties
 - No CGo — pure Go, statically linkable

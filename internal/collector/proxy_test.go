@@ -478,6 +478,51 @@ func TestProxy_LogRequests_Disabled_NoBodyLog(t *testing.T) {
 	}
 }
 
+func TestProxy_V1Non2xxStatus_DoesNotParseBody(t *testing.T) {
+	// Non-2xx responses must not trigger JSON parsing — a 404 HTML error page
+	// from an upstream proxy should not break the exporter.
+	defaultExclude := []string{"/", "/api/ps", "/api/tags", "/api/show", "/api/version"}
+	proxy, reg := newTestProxy(t, defaultExclude)
+
+	reqBody, _ := json.Marshal(map[string]string{"model": "llama3:8b"})
+	handler := proxy.instrumentedHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(reqBody)))
+
+	gotProxy := proxyHistSampleCount(t, reg)
+	if gotProxy != 1 {
+		t.Errorf("proxy_request_duration_seconds sample count = %d, want 1", gotProxy)
+	}
+
+	// Build a non-2xx response with non-JSON body (simulates HTML error page).
+	htmlBody := []byte("<html><body>404 Not Found</body></html>")
+	resp := &http.Response{
+		Status:        "404 Not Found",
+		StatusCode:    http.StatusNotFound,
+		Body:          nopReadCloser{bytes.NewReader(htmlBody)},
+		ContentLength: int64(len(htmlBody)),
+		Request:       httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(reqBody)),
+	}
+
+	err := proxy.modifyResponse(resp)
+	if err != nil {
+		t.Fatalf("modifyResponse on 404 returned error: %v (should be nil)", err)
+	}
+	resp.Body.Close()
+
+	gotUpstream := upstreamHistSampleCount(t, reg)
+	if gotUpstream != 0 { // no metrics recorded for non-2xx
+		t.Errorf("upstream_request_duration_seconds sample count = %d (want 0 — 404 skipped)", gotUpstream)
+	}
+	gotProxyAfter := proxyHistSampleCount(t, reg)
+	if gotProxyAfter != gotProxy { // handler count unchanged after modifyResponse
+		t.Errorf("proxy_request_duration_seconds changed to %d after modifyResponse (want %d)", gotProxyAfter, gotProxy)
+	}
+}
+
 func TestProxy_ModifyResponse_LogRequests_LogsResponseBody(t *testing.T) {
 	var logBuf bytes.Buffer
 	handler := slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})
