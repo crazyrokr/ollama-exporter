@@ -5,23 +5,27 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"time"
 )
 
 // Client is a typed HTTP client for the Ollama REST API.
 type Client struct {
-	baseURL    string
-	httpClient *http.Client
+	baseURL     string
+	httpClient  *http.Client
+	logRequests bool // when true, log request/response bodies at debug level
 }
 
 // NewClient constructs a Client targeting the given base URL.
-func NewClient(baseURL string) *Client {
+func NewClient(baseURL string, logRequests bool) *Client {
 	return &Client{
 		baseURL: baseURL,
 		httpClient: &http.Client{
 			Timeout: 10 * time.Second,
 		},
+		logRequests: logRequests,
 	}
 }
 
@@ -58,6 +62,9 @@ func (c *Client) Show(ctx context.Context, model string) (*ShowResponse, error) 
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
+	if c.logRequests {
+		slog.Debug("ollama request body", "path", "/api/show", "body_size", len(body))
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/show", bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
@@ -71,6 +78,16 @@ func (c *Client) Show(ctx context.Context, model string) (*ShowResponse, error) 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected status %d from /api/show", resp.StatusCode)
 	}
+
+	if c.logRequests {
+		respBody, rerr := io.ReadAll(resp.Body)
+		if rerr != nil {
+			return nil, fmt.Errorf("read response for logging: %w", rerr)
+		}
+		slog.Debug("ollama response body", "path", "/api/show", "body_size", len(respBody))
+		resp.Body = io.NopCloser(bytes.NewReader(respBody))
+	}
+
 	var result ShowResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
@@ -91,6 +108,13 @@ func get[T any](ctx context.Context, c *Client, path string) (*T, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected status %d from %s", resp.StatusCode, path)
 	}
+
+	if c.logRequests {
+		respBody, _ := io.ReadAll(resp.Body) // nolint:errcheck // logging must not break the core path — if we can't read for debug logging, continue to decode anyway
+		slog.Debug("ollama response body", "path", path, "body_size", len(respBody))
+		resp.Body = io.NopCloser(bytes.NewReader(respBody))
+	}
+
 	var result T
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)

@@ -42,6 +42,9 @@ type Config struct {
 
 	// LogLevel controls structured log verbosity.
 	LogLevel string
+
+	// Debug holds debug-mode toggles for troubleshooting.
+	Debug DebugConfig
 }
 
 // MetricsEndpointConfig configures the local /metrics HTTP listener.
@@ -120,6 +123,13 @@ type BasicAuthConfig struct {
 	PasswordFile string
 }
 
+// DebugConfig holds debug-mode toggles for troubleshooting API traffic and
+// error diagnostics. Both fields default to false — no production impact.
+type DebugConfig struct {
+	LogRequests       bool // log full Ollama request/response bodies at debug level (truncated)
+	EnableStacktraces bool // include Go stack traces on error-level logs
+}
+
 // Load reads configuration from path, applies env-var overrides, and
 // validates the result. A missing file is not fatal — defaults are used.
 func Load(path string) (*Config, error) {
@@ -144,6 +154,56 @@ func Load(path string) (*Config, error) {
 	}
 	if v := os.Getenv("LISTEN_ADDR"); v != "" {
 		cfg.ListenAddr = v
+	}
+
+	// Environment variable overrides — applied after YAML so they take precedence.
+	if v := os.Getenv("LOG_LEVEL"); v != "" {
+		cfg.LogLevel = v
+	}
+	if v := os.Getenv("POLL_INTERVAL"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return nil, fmt.Errorf("poll_interval env var: %w", err)
+		}
+		cfg.PollInterval = d
+	}
+	if v := os.Getenv("PROXY_ENABLED"); v != "" {
+		val, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("proxy_enabled env var: %w", err)
+		}
+		cfg.Proxy.Enabled = val
+	}
+	if v := os.Getenv("PROXY_LISTEN_ADDR"); v != "" {
+		cfg.Proxy.ListenAddr = v
+	}
+	if v := os.Getenv("GPU_ENABLED"); v != "" {
+		val, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("gpu_enabled env var: %w", err)
+		}
+		cfg.GPU.Enabled = val
+	}
+	if v := os.Getenv("METRICS_ENDPOINT_ENABLED"); v != "" {
+		val, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("metrics_endpoint_enabled env var: %w", err)
+		}
+		cfg.MetricsEndpoint.Enabled = val
+	}
+	if v := os.Getenv("DEBUG_LOG_REQUESTS"); v != "" {
+		val, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("debug_log_requests env var: %w", err)
+		}
+		cfg.Debug.LogRequests = val
+	}
+	if v := os.Getenv("DEBUG_ENABLE_STACKTRACES"); v != "" {
+		val, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("debug_enable_stacktraces env var: %w", err)
+		}
+		cfg.Debug.EnableStacktraces = val
 	}
 
 	// Honor MetricsEndpoint.ListenAddress as the canonical listener; if a
@@ -185,6 +245,10 @@ func defaults() *Config {
 		GPU: GPUConfig{
 			Enabled:   true,
 			SysfsBase: "/sys/class/drm",
+		},
+		Debug: DebugConfig{
+			LogRequests:       false,
+			EnableStacktraces: false,
 		},
 	}
 }
@@ -308,6 +372,10 @@ func applyTree(cfg *Config, root *node) error {
 			if err := applyGPU(&cfg.GPU, e.value); err != nil {
 				return err
 			}
+		case "debug":
+			if err := applyDebug(&cfg.Debug, e.value); err != nil {
+				return err
+			}
 		case "remote_write":
 			if err := applyRemoteWrite(&cfg.RemoteWrite, e.value); err != nil {
 				return err
@@ -389,6 +457,29 @@ func applyGPU(g *GPUConfig, n *node) error {
 			if v := e.value.asString(); v != "" {
 				g.SysfsBase = v
 			}
+		}
+	}
+	return nil
+}
+
+func applyDebug(d *DebugConfig, n *node) error {
+	if n == nil || !n.isMap() {
+		return nil
+	}
+	for _, e := range n.mapVal {
+		switch e.key {
+		case "log_requests":
+			b, err := strconv.ParseBool(e.value.asString())
+			if err != nil {
+				return fmt.Errorf("debug.log_requests: %w", err)
+			}
+			d.LogRequests = b
+		case "enable_stacktraces":
+			b, err := strconv.ParseBool(e.value.asString())
+			if err != nil {
+				return fmt.Errorf("debug.enable_stacktraces: %w", err)
+			}
+			d.EnableStacktraces = b
 		}
 	}
 	return nil

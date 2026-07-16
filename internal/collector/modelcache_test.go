@@ -34,7 +34,7 @@ func TestModelCache_CacheMiss(t *testing.T) {
 	}, &calls)
 	defer srv.Close()
 
-	mc := NewModelCache(ollama.NewClient(srv.URL))
+	mc := NewModelCache(ollama.NewClient(srv.URL, false))
 	info := mc.Get(context.Background(), "llama3.1:8b-q4_k_m")
 
 	if calls.Load() != 1 {
@@ -55,7 +55,7 @@ func TestModelCache_CacheHit(t *testing.T) {
 	}, &calls)
 	defer srv.Close()
 
-	mc := NewModelCache(ollama.NewClient(srv.URL))
+	mc := NewModelCache(ollama.NewClient(srv.URL, false))
 	ctx := context.Background()
 
 	mc.Get(ctx, "llama3.1:8b-q4_k_m")
@@ -72,7 +72,7 @@ func TestModelCache_ShowError_Fallback(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	mc := NewModelCache(ollama.NewClient(srv.URL))
+	mc := NewModelCache(ollama.NewClient(srv.URL, false))
 	info := mc.Get(context.Background(), "llama3.1:8b-q4_0")
 
 	if info.Quant != "unknown" {
@@ -94,7 +94,7 @@ func TestModelCache_QuantNormalization(t *testing.T) {
 	}, &calls)
 	defer srv.Close()
 
-	mc := NewModelCache(ollama.NewClient(srv.URL))
+	mc := NewModelCache(ollama.NewClient(srv.URL, false))
 	info := mc.Get(context.Background(), "llama3.1:8b-q4_k_m")
 
 	if info.Quant != "q4_k_m" {

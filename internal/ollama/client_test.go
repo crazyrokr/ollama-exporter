@@ -1,10 +1,13 @@
 package ollama
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -30,7 +33,7 @@ func TestPS_Success(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL)
+	c := NewClient(srv.URL, false)
 	got, err := c.PS(context.Background())
 	if err != nil {
 		t.Fatalf("PS() error = %v", err)
@@ -52,7 +55,7 @@ func TestPS_Non200(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL)
+	c := NewClient(srv.URL, false)
 	_, err := c.PS(context.Background())
 	if err == nil {
 		t.Fatal("PS() expected error on 500 response, got nil")
@@ -96,7 +99,7 @@ func TestShow_Success(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL)
+	c := NewClient(srv.URL, false)
 	got, err := c.Show(context.Background(), "llama3.1:8b-q4_k_m")
 	if err != nil {
 		t.Fatalf("Show() error = %v", err)
@@ -115,7 +118,7 @@ func TestShow_Non200(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL)
+	c := NewClient(srv.URL, false)
 	_, err := c.Show(context.Background(), "missing-model")
 	if err == nil {
 		t.Fatal("Show() expected error on 500 response, got nil")
@@ -138,5 +141,59 @@ func TestShow_Timeout(t *testing.T) {
 	_, err := c.Show(context.Background(), "llama3.1:8b")
 	if err == nil {
 		t.Fatal("Show() expected timeout error, got nil")
+	}
+}
+
+func TestClient_LogRequests_Enabled(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"done":           true,
+			"total_duration": float64(1e9),
+		})
+	}))
+	defer srv.Close()
+
+	var logBuf bytes.Buffer
+	handler := slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})
+	slog.SetDefault(slog.New(handler))
+
+	c := NewClient(srv.URL, true)
+	_, err := c.Show(context.Background(), "llama3.1")
+	if err != nil {
+		t.Fatalf("Show() error = %v", err)
+	}
+
+	output := logBuf.String()
+	if !strings.Contains(output, "ollama response body") {
+		t.Error("log should contain 'ollama response body' entry when logRequests is true")
+	}
+	if !strings.Contains(output, "/api/show") {
+		t.Errorf("log output should contain the endpoint path, got: %s", output)
+	}
+}
+
+func TestClient_LogRequests_Disabled_NoBodyLog(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"done":true}`))
+	}))
+	defer srv.Close()
+
+	var logBuf bytes.Buffer
+	handler := slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})
+	slog.SetDefault(slog.New(handler))
+
+	c := NewClient(srv.URL, false)
+	_, err := c.Show(context.Background(), "llama3.1")
+	if err != nil {
+		t.Fatalf("Show() error = %v", err)
+	}
+
+	output := logBuf.String()
+	if strings.Contains(output, "ollama response body") {
+		t.Error("log should NOT contain 'ollama response body' when logRequests is false")
 	}
 }

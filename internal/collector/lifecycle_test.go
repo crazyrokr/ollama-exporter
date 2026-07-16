@@ -40,7 +40,7 @@ func newLifecyclePoller(t *testing.T, psHandler func(w http.ResponseWriter, r *h
 
 	reg := prometheus.NewRegistry()
 	m := metrics.New(reg)
-	client := ollama.NewClient(srv.URL)
+	client := ollama.NewClient(srv.URL, false)
 	mc := NewModelCache(client)
 	p := NewPoller(&config.Config{PollInterval: 0}, client, m, mc)
 	return p, m

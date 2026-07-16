@@ -23,3 +23,38 @@ gpu:
   # sysfs_base: "/sys/class/drm"
 
 log_level: "info"
+
+# Debug features (disabled by default) — useful for troubleshooting API traffic
+# and error diagnostics. Should NOT be enabled in production.
+debug:
+  # Log full Ollama request/response bodies at debug level (~2 KB truncation).
+  log_requests: false
+  # Include Go stack traces on error-level logs.
+  enable_stacktraces: false
+
+# --- Environment variable overrides ---
+# All settings can also be controlled via environment variables (env vars take
+# precedence over YAML config). Useful when running via Docker without mounting
+# a config file:
+#
+#   OLLAMA_URL="http://ollama:11434" \
+#   LOG_LEVEL="debug" \
+#   POLL_INTERVAL="15s" \
+#   PROXY_ENABLED="true" \
+#   GPU_ENABLED="true" \
+#   DEBUG_LOG_REQUESTS="true" \
+#   DEBUG_ENABLE_STACKTRACES="true" \
+#   docker run ... ollama-exporter:latest
+#
+# Env var mapping (all are optional; empty values are silently ignored):
+#
+#   OLLAMA_URL                        -> ollama_url
+#   LISTEN_ADDR                       -> listen_addr
+#   LOG_LEVEL                         -> log_level
+#   POLL_INTERVAL                     -> poll_interval
+#   PROXY_ENABLED                     -> proxy.enabled
+#   PROXY_LISTEN_ADDR                 -> proxy.listen_addr
+#   GPU_ENABLED                       -> gpu.enabled
+#   METRICS_ENDPOINT_ENABLED          -> metrics_endpoint.enabled
+#   DEBUG_LOG_REQUESTS                -> debug.log_requests
+#   DEBUG_ENABLE_STACKTRACES          -> debug.enable_stacktraces
