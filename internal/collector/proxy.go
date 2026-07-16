@@ -20,11 +20,12 @@ import (
 // Proxy is a transparent HTTP reverse proxy that intercepts Ollama API
 // traffic and extracts per-request inference metrics from response bodies.
 type Proxy struct {
-	cfg          *config.Config
-	metrics      *metrics.Metrics
-	mc           *ModelCache
-	server       *http.Server
+	cfg         *config.Config
+	metrics     *metrics.Metrics
+	mc          *ModelCache
+	server      *http.Server
 	excludePaths map[string]struct{}
+	logRequests  bool // from cfg.Debug.LogRequests
 }
 
 // NewProxy constructs a Proxy. It pre-builds an O(1) lookup set from
@@ -39,6 +40,7 @@ func NewProxy(cfg *config.Config, _ *ollama.Client, m *metrics.Metrics, mc *Mode
 		metrics:      m,
 		mc:           mc,
 		excludePaths: excluded,
+		logRequests:  cfg.Debug.LogRequests,
 	}
 }
 
@@ -96,6 +98,10 @@ func (p *Proxy) instrumentedHandler(next http.Handler) http.Handler {
 			} else if len(bodyBytes) > 0 {
 				r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 				r.ContentLength = int64(len(bodyBytes))
+
+				if p.logRequests {
+					slog.Debug("proxy request body", "method", r.Method, "endpoint", endpoint, "body_size", len(bodyBytes), "body", config.TruncateBody(bodyBytes))
+				}
 
 				var req struct {
 					Model string `json:"model"`
@@ -160,6 +166,10 @@ func (p *Proxy) modifyResponse(resp *http.Response) error {
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	resp.ContentLength = int64(len(body))
 	resp.TransferEncoding = nil // clear chunked encoding if set
+
+	if p.logRequests {
+		slog.Debug("proxy response body", "endpoint", path, "status", resp.StatusCode, "body_size", len(body), "body", config.TruncateBody(body))
+	}
 
 	var parsed inferenceRequest
 	var model string

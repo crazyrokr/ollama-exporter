@@ -23,3 +23,11 @@ gpu:
   # sysfs_base: "/sys/class/drm"
 
 log_level: "info"
+
+# Debug features (disabled by default) — useful for troubleshooting API traffic
+# and error diagnostics. Should NOT be enabled in production.
+debug:
+  # Log full Ollama request/response bodies at debug level (~2 KB truncation).
+  log_requests: false
+  # Include Go stack traces on error-level logs.
+  enable_stacktraces: false

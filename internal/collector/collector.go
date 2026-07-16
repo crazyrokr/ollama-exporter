@@ -26,7 +26,7 @@ type Collector struct {
 // New constructs a Collector, registering all metrics with reg.
 func New(cfg *config.Config, reg prometheus.Registerer) (*Collector, error) {
 	m := metrics.New(reg)
-	client := ollama.NewClient(cfg.OllamaURL)
+	client := ollama.NewClient(cfg.OllamaURL, cfg.Debug.LogRequests)
 	mc := NewModelCache(client)
 
 	poller := NewPoller(cfg, client, m, mc)

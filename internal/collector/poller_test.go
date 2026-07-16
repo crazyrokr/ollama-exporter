@@ -27,7 +27,7 @@ func newTestPoller(t *testing.T, handler http.Handler) (*Poller, *metrics.Metric
 
 	reg := prometheus.NewRegistry()
 	m := metrics.New(reg)
-	client := ollama.NewClient(srv.URL)
+	client := ollama.NewClient(srv.URL, false)
 	mc := NewModelCache(client)
 
 	cfg := &config.Config{}
@@ -151,7 +151,7 @@ func TestProxy_TPSDerivation(t *testing.T) {
 
 	reg := prometheus.NewRegistry()
 	m := metrics.New(reg)
-	mc := NewModelCache(ollama.NewClient(showSrv.URL))
+	mc := NewModelCache(ollama.NewClient(showSrv.URL, false))
 
 	proxy := &Proxy{
 		cfg:     &config.Config{},

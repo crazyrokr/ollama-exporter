@@ -42,6 +42,9 @@ type Config struct {
 
 	// LogLevel controls structured log verbosity.
 	LogLevel string
+
+	// Debug holds debug-mode toggles for troubleshooting.
+	Debug DebugConfig
 }
 
 // MetricsEndpointConfig configures the local /metrics HTTP listener.
@@ -120,6 +123,14 @@ type BasicAuthConfig struct {
 	PasswordFile string
 }
 
+// DebugConfig holds debug-mode toggles for troubleshooting API traffic and
+// error diagnostics. Both fields default to false — no production impact.
+type DebugConfig struct {
+	LogRequests       bool // log full Ollama request/response bodies at debug level (truncated)
+	EnableStacktraces bool // include Go stack traces on error-level logs
+}
+
+
 // Load reads configuration from path, applies env-var overrides, and
 // validates the result. A missing file is not fatal — defaults are used.
 func Load(path string) (*Config, error) {
@@ -185,6 +196,10 @@ func defaults() *Config {
 		GPU: GPUConfig{
 			Enabled:   true,
 			SysfsBase: "/sys/class/drm",
+		},
+		Debug: DebugConfig{
+			LogRequests:       false,
+			EnableStacktraces: false,
 		},
 	}
 }
@@ -308,6 +323,10 @@ func applyTree(cfg *Config, root *node) error {
 			if err := applyGPU(&cfg.GPU, e.value); err != nil {
 				return err
 			}
+		case "debug":
+			if err := applyDebug(&cfg.Debug, e.value); err != nil {
+				return err
+			}
 		case "remote_write":
 			if err := applyRemoteWrite(&cfg.RemoteWrite, e.value); err != nil {
 				return err
@@ -389,6 +408,29 @@ func applyGPU(g *GPUConfig, n *node) error {
 			if v := e.value.asString(); v != "" {
 				g.SysfsBase = v
 			}
+		}
+	}
+	return nil
+}
+
+func applyDebug(d *DebugConfig, n *node) error {
+	if n == nil || !n.isMap() {
+		return nil
+	}
+	for _, e := range n.mapVal {
+		switch e.key {
+		case "log_requests":
+			b, err := strconv.ParseBool(e.value.asString())
+			if err != nil {
+				return fmt.Errorf("debug.log_requests: %w", err)
+			}
+			d.LogRequests = b
+		case "enable_stacktraces":
+			b, err := strconv.ParseBool(e.value.asString())
+			if err != nil {
+				return fmt.Errorf("debug.enable_stacktraces: %w", err)
+			}
+			d.EnableStacktraces = b
 		}
 	}
 	return nil

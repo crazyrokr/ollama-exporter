@@ -3,8 +3,10 @@ package collector
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	io_prometheus_client "github.com/prometheus/client_model/go"
@@ -75,7 +77,7 @@ func newTestProxy(t *testing.T, excludePaths []string) (*Proxy, *prometheus.Regi
 
 	reg := prometheus.NewRegistry()
 	m := metrics.New(reg)
-	mc := NewModelCache(ollama.NewClient(showSrv.URL))
+	mc := NewModelCache(ollama.NewClient(showSrv.URL, false))
 
 	excluded := make(map[string]struct{}, len(excludePaths))
 	for _, p := range excludePaths {
@@ -428,5 +430,85 @@ func TestProxy_V1ArbitraryPath_PrefixMatch(t *testing.T) {
 	}
 	if !foundUpstream {
 		t.Error("ollama_upstream_request_duration_seconds not found in metrics")
+	}
+}
+
+func TestProxy_LogRequests_Enabled_LogsBody(t *testing.T) {
+	var logBuf bytes.Buffer
+	logHandler := slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})
+	slog.SetDefault(slog.New(logHandler))
+
+	defaultExclude := []string{"/", "/api/ps", "/api/tags", "/api/show", "/api/version"}
+	proxy, _ := newTestProxy(t, defaultExclude)
+	proxy.logRequests = true // enable debug logging
+
+	hdlr := proxy.instrumentedHandler(noop)
+
+	reqBody, _ := json.Marshal(map[string]string{"model": "test-model"})
+	rr := httptest.NewRecorder()
+	hdlr.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/generate", bytes.NewReader(reqBody)))
+
+	output := logBuf.String()
+	if !strings.Contains(output, "proxy request body") {
+		t.Error("log should contain 'proxy request body' entry")
+	}
+	if !strings.Contains(output, "test-model") {
+		t.Errorf("log output should mention the model, got: %s", output)
+	}
+}
+
+func TestProxy_LogRequests_Disabled_NoBodyLog(t *testing.T) {
+	var logBuf bytes.Buffer
+	logHandler := slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})
+	slog.SetDefault(slog.New(logHandler))
+
+	defaultExclude := []string{"/", "/api/ps", "/api/tags", "/api/show", "/api/version"}
+	proxy, _ := newTestProxy(t, defaultExclude)
+	proxy.logRequests = false // keep disabled
+
+	hdlr := proxy.instrumentedHandler(noop)
+
+	reqBody, _ := json.Marshal(map[string]string{"model": "test-model"})
+	rr := httptest.NewRecorder()
+	hdlr.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/generate", bytes.NewReader(reqBody)))
+
+	output := logBuf.String()
+	if strings.Contains(output, "proxy request body") {
+		t.Error("log should NOT contain 'proxy request body' when logRequests is false")
+	}
+}
+
+func TestProxy_ModifyResponse_LogRequests_LogsResponseBody(t *testing.T) {
+	var logBuf bytes.Buffer
+	handler := slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})
+	slog.SetDefault(slog.New(handler))
+
+	defaultExclude := []string{"/", "/api/ps", "/api/tags", "/api/show", "/api/version"}
+	proxy, _ := newTestProxy(t, defaultExclude)
+	proxy.logRequests = true
+
+	respBody, _ := json.Marshal(map[string]interface{}{
+		"model":             "test-model",
+		"done":              true,
+		"total_duration":    float64(1e9),
+		"load_duration":     float64(5e8),
+		"prompt_eval_count": 10,
+		"prompt_eval_time":  float64(2e8),
+		"eval_count":        50,
+		"eval_time":         float64(5e8),
+	})
+	resp := makeV1Resp("/api/generate", respBody)
+
+	if err := proxy.modifyResponse(resp); err != nil {
+		t.Fatalf("modifyResponse: %v", err)
+	}
+	defer resp.Body.Close()
+
+	output := logBuf.String()
+	if !strings.Contains(output, "proxy response body") {
+		t.Error("log should contain 'proxy response body' entry")
+	}
+	if !strings.Contains(output, "/api/generate") {
+		t.Errorf("log output should contain endpoint, got: %s", output)
 	}
 }

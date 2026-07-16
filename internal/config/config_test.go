@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -181,5 +182,84 @@ gpu:
 	}
 	if cfg.GPU.PollInterval != 5*time.Second {
 		t.Errorf("GPU.PollInterval = %v, want 5s", cfg.GPU.PollInterval)
+	}
+}
+
+func TestLoad_Debug_SectionParsed(t *testing.T) {
+	yaml := `
+debug:
+  log_requests: true
+  enable_stacktraces: true
+`
+	path := writeTemp(t, yaml)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.Debug.LogRequests {
+		t.Error("Debug.LogRequests should be true")
+	}
+	if !cfg.Debug.EnableStacktraces {
+		t.Error("Debug.EnableStacktraces should be true")
+	}
+}
+
+func TestLoad_Debug_DefaultsAreFalse(t *testing.T) {
+	yaml := `ollama_url: "http://localhost:11434"`
+	path := writeTemp(t, yaml)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Debug.LogRequests {
+		t.Error("Debug.LogRequests should default to false")
+	}
+	if cfg.Debug.EnableStacktraces {
+		t.Error("Debug.EnableStacktraces should default to false")
+	}
+}
+
+func TestLoad_Debug_PartialSectionParsed(t *testing.T) {
+	yaml := `
+debug:
+  log_requests: true
+`
+	path := writeTemp(t, yaml)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.Debug.LogRequests {
+		t.Error("Debug.LogRequests should be true")
+	}
+	if cfg.Debug.EnableStacktraces {
+		t.Error("Debug.EnableStacktraces should remain false (default)")
+	}
+}
+
+func TestLoad_Debug_InvalidBoolRejected(t *testing.T) {
+	path := writeTemp(t, "debug:\n  log_requests: maybe\n")
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("expected error for invalid debug.log_requests bool")
+	}
+	if !strings.Contains(err.Error(), "debug.log_requests") {
+		t.Errorf("error should mention 'debug.log_requests', got: %v", err)
+	}
+}
+
+func TestLoad_Debug_UnknownKeyIgnored(t *testing.T) {
+	yaml := `
+debug:
+  log_requests: true
+  foobar: true
+`
+	path := writeTemp(t, yaml)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.Debug.LogRequests {
+		t.Error("Debug.LogRequests should be parsed correctly despite unknown key")
 	}
 }

@@ -45,7 +45,11 @@ func main() {
 	case "error":
 		level = slog.LevelError
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: level})))
+	var handler slog.Handler = slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: level})
+	if cfg.Debug.EnableStacktraces {
+		handler = config.NewStacktraceHandler(handler)
+	}
+	slog.SetDefault(slog.New(handler))
 	slog.Info("starting ollama-exporter", "version", Version)
 
 	remotewrite.SetUserAgentVersion(Version)
