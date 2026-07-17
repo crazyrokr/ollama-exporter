@@ -1099,3 +1099,239 @@ func TestProxy_V1ChatCompletionPath_ProxyElapsedFallback_TPSRecords(t *testing.T
 		}
 	}
 }
+
+// makeMsgResponseBody builds a /v1/messages-style JSON body with the given fields.
+func makeMsgResponseBody(inputTokens, completionTokens int64, extraUsage ...map[string]interface{}) []byte {
+	usage := map[string]interface{}{
+		"input_tokens":  inputTokens,
+		"output_tokens": completionTokens,
+	}
+	if len(extraUsage) > 0 {
+		for k, v := range extraUsage[0] {
+			usage[k] = v
+		}
+	}
+	body, _ := json.Marshal(map[string]interface{}{
+		"id":          "msg_test",
+		"type":        "message",
+		"role":        "assistant",
+		"model":       "qwen3.6:35b",
+		"stop_reason": "end_turn",
+		"usage":       usage,
+	})
+	return body
+}
+
+// newManualProxy builds a Proxy with the given model cache and exclude paths (as map).
+func newManualProxy(mc *ModelCache, excluded map[string]struct{}) *Proxy {
+	p := &Proxy{
+		cfg:          &config.Config{},
+		metrics:      metrics.New(prometheus.NewRegistry()),
+		mc:           mc,
+		excludePaths: excluded,
+	}
+	return p
+}
+
+func TestProxy_V1MessagesPath_ExtractsTokenFallbacks(t *testing.T) {
+	inputTokens, completionTokens := int64(34558), int64(387)
+	msgBody := makeMsgResponseBody(inputTokens, completionTokens)
+	resp := makeV1Resp("/v1/messages", msgBody)
+	defaultExclude := []string{"/", "/api/ps", "/api/tags", "/api/show", "/api/version"}
+	proxy, reg := newTestProxy(t, defaultExclude)
+	_, _, parsed := proxy.parseOpenAI(msgBody, resp)
+	if parsed.PromptTokens != inputTokens {
+		t.Errorf("prompt_tokens = %d, want %d (input_tokens fallback)", parsed.PromptTokens, inputTokens)
+	}
+	if parsed.CompletionTokens != completionTokens {
+		t.Errorf("completion_tokens = %d, want %d (output_tokens fallback)", parsed.CompletionTokens, completionTokens)
+	}
+	reqBody, _ := json.Marshal(map[string]string{"model": "qwen3.6:35b"})
+	handler := proxy.instrumentedHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(reqBody)))
+	if err := proxy.modifyResponse(resp); err != nil {
+		t.Fatalf("modifyResponse: %v", err)
+	}
+	defer resp.Body.Close()
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	var foundPrompt, foundCompletion bool
+	for _, mf := range mfs {
+		for _, metric := range mf.GetMetric() {
+			labels := make(map[string]string)
+			for _, l := range metric.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			if mf.GetName() == "ollama_prompt_tokens_total" && labels["model"] == "qwen3.6:35b" {
+				got := getMetricValue(metric)
+				if got != float64(inputTokens) {
+					t.Errorf("prompt_tokens_total = %f, want %d", got, inputTokens)
+				}
+				foundPrompt = true
+			}
+			if mf.GetName() == "ollama_completion_tokens_total" && labels["model"] == "qwen3.6:35b" {
+				got := getMetricValue(metric)
+				if got != float64(completionTokens) {
+					t.Errorf("completion_tokens_total = %f, want %d", got, completionTokens)
+				}
+				foundCompletion = true
+			}
+		}
+	}
+	if !foundPrompt {
+		t.Error("ollama_prompt_tokens_total not recorded for /v1/messages response")
+	}
+	if !foundCompletion {
+		t.Error("ollama_completion_tokens_total not recorded for /v1/messages response")
+	}
+}
+
+func TestProxy_MessagesPath_ProxyElapsedDerivesTiming(t *testing.T) {
+	showSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/show" {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(ollama.ShowResponse{
+				Details: ollama.ModelDetails{Family: "qwen3_6", QuantizationLevel: "Q4_K_M"},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer showSrv.Close()
+	reg := prometheus.NewRegistry()
+	m := metrics.New(reg)
+	mc := NewModelCache(ollama.NewClient(showSrv.URL, false))
+	inputTokens, completionTokens := int64(100), int64(200)
+	proxyElapsedMs := int64(3000)
+	msgBody := makeMsgResponseBody(inputTokens, completionTokens)
+	resp := makeV1Resp("/v1/messages", msgBody)
+	resp.Request.AddCookie(&http.Cookie{
+		Name:  proxyTimerCookie,
+		Value: fmt.Sprintf("%d", time.Now().Add(-time.Duration(proxyElapsedMs)*time.Millisecond).UnixMilli()),
+	})
+	excluded := make(map[string]struct{})
+	for _, p := range []string{"/", "/api/ps", "/api/tags", "/api/show", "/api/version"} {
+		excluded[p] = struct{}{}
+	}
+	proxy := newManualProxy(mc, excluded)
+	proxy.metrics = m
+	_, _, parsed := proxy.parseOpenAI(msgBody, resp)
+	if parsed.OpenAITiming.TotalTime == 0 {
+		t.Error("total_time = 0, want proxy-elapsed derivation")
+	}
+	if parsed.OpenAITiming.TotalTime != proxyElapsedMs {
+		t.Errorf("total_time = %d ms, want %d ms (proxy-elapsed)", parsed.OpenAITiming.TotalTime, proxyElapsedMs)
+	}
+	wantPromptTime := int64(1) * proxyElapsedMs / 3
+	if parsed.OpenAITiming.PromptTime <= 0 {
+		t.Error("prompt_time = 0, want derived from proxy-elapsed")
+	} else if parsed.OpenAITiming.PromptTime < wantPromptTime*9/10 || parsed.OpenAITiming.PromptTime > wantPromptTime*11/10 {
+		t.Errorf("prompt_time = %d ms, want ~%d ms (±10%%)", parsed.OpenAITiming.PromptTime, wantPromptTime)
+	}
+	wantCompletionTime := proxyElapsedMs - parsed.OpenAITiming.PromptTime
+	if parsed.OpenAITiming.CompletionTime <= 0 {
+		t.Error("completion_time = 0, want derived from proxy-elapsed")
+	} else if parsed.OpenAITiming.CompletionTime < wantCompletionTime*9/10 || parsed.OpenAITiming.CompletionTime > wantCompletionTime*11/10 {
+		t.Errorf("completion_time = %d ms, want ~%d ms (±10%%)", parsed.OpenAITiming.CompletionTime, wantCompletionTime)
+	}
+	reqBody, _ := json.Marshal(map[string]string{"model": "qwen3.6:35b"})
+	handler := proxy.instrumentedHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(reqBody)))
+	if err := proxy.modifyResponse(resp); err != nil {
+		t.Fatalf("modifyResponse: %v", err)
+	}
+	defer resp.Body.Close()
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	for _, mf := range mfs {
+		if mf.GetName() == "ollama_upstream_request_duration_seconds" && len(mf.GetMetric()) > 0 {
+			sum := mf.GetMetric()[0].GetHistogram().GetSampleSum()
+			wantSec := float64(proxyElapsedMs) / 1e3
+			if sum < wantSec*0.5 || sum > wantSec*1.5 {
+				t.Errorf("upstream_request_duration_seconds sample_sum = %f, want ~%f (proxy-elapsed)", sum, wantSec)
+			}
+		}
+	}
+}
+
+func TestProxy_MessagesPath_PartialTimingCompletionMissing(t *testing.T) {
+	inputTokens, completionTokens := int64(50), int64(100)
+	proxyElapsedMs := int64(3000)
+	msgBody := makeMsgResponseBody(inputTokens, completionTokens, map[string]interface{}{
+		"prompt_time": float64(1500),
+	})
+	resp := makeV1Resp("/v1/messages", msgBody)
+	resp.Request.AddCookie(&http.Cookie{
+		Name:  proxyTimerCookie,
+		Value: fmt.Sprintf("%d", time.Now().Add(-time.Duration(proxyElapsedMs)*time.Millisecond).UnixMilli()),
+	})
+	excluded := make(map[string]struct{})
+	for _, p := range []string{"/", "/api/ps", "/api/tags", "/api/show", "/api/version"} {
+		excluded[p] = struct{}{}
+	}
+	showSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer showSrv.Close()
+	proxy := newManualProxy(NewModelCache(ollama.NewClient(showSrv.URL, false)), excluded)
+	_, _, parsed := proxy.parseOpenAI(msgBody, resp)
+	if parsed.OpenAITiming.TotalTime == 0 {
+		t.Error("total_time = 0, want proxy-elapsed derivation")
+	}
+	if parsed.OpenAITiming.PromptTime != 1500 {
+		t.Errorf("prompt_time = %d, want 1500 (upstream)", parsed.OpenAITiming.PromptTime)
+	}
+	wantCompletionTime := proxyElapsedMs - 1500
+	if parsed.OpenAITiming.CompletionTime != wantCompletionTime {
+		t.Errorf("completion_time = %d, want %d (proxy_elapsed - prompt_time)", parsed.OpenAITiming.CompletionTime, wantCompletionTime)
+	}
+}
+
+func TestProxy_MessagesPath_PartialTimingPromptMissing(t *testing.T) {
+	inputTokens, completionTokens := int64(50), int64(100)
+	proxyElapsedMs := int64(3000)
+	msgBodyWithTiming, _ := json.Marshal(map[string]interface{}{
+		"id":          "msg_test",
+		"type":        "message",
+		"role":        "assistant",
+		"model":       "qwen3.6:35b",
+		"stop_reason": "end_turn",
+		"usage": map[string]interface{}{
+			"input_tokens":    inputTokens,
+			"output_tokens":   completionTokens,
+			"completion_time": float64(1000),
+		},
+	})
+	resp := makeV1Resp("/v1/messages", msgBodyWithTiming)
+	resp.Request.AddCookie(&http.Cookie{
+		Name:  proxyTimerCookie,
+		Value: fmt.Sprintf("%d", time.Now().Add(-time.Duration(proxyElapsedMs)*time.Millisecond).UnixMilli()),
+	})
+	excluded := make(map[string]struct{})
+	for _, p := range []string{"/", "/api/ps", "/api/tags", "/api/show", "/api/version"} {
+		excluded[p] = struct{}{}
+	}
+	showSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer showSrv.Close()
+	proxy := newManualProxy(NewModelCache(ollama.NewClient(showSrv.URL, false)), excluded)
+	_, _, parsed := proxy.parseOpenAI(msgBodyWithTiming, resp)
+	if parsed.OpenAITiming.CompletionTime != 1000 {
+		t.Errorf("completion_time = %d, want 1000 (upstream)", parsed.OpenAITiming.CompletionTime)
+	}
+	wantPromptTime := proxyElapsedMs - 1000
+	if parsed.OpenAITiming.PromptTime < wantPromptTime*9/10 || parsed.OpenAITiming.PromptTime > wantPromptTime*11/10 {
+		t.Errorf("prompt_time = %d, want ~%d (proxy_elapsed - completion_time)", parsed.OpenAITiming.PromptTime, wantPromptTime)
+	}
+}

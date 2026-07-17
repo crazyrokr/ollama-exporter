@@ -392,11 +392,17 @@ func (p *Proxy) parseOpenAI(body []byte, resp *http.Response) (model string, inf
 
 	usage := openaiResp.Usage
 	parsed.PromptTokens = usage.PromptTokens
+	if parsed.PromptTokens == 0 && usage.InputTokens > 0 {
+		parsed.PromptTokens = usage.InputTokens
+	}
 	parsed.CompletionTokens = usage.CompletionTokens
+	if parsed.CompletionTokens == 0 && usage.OutputTokens > 0 {
+		parsed.CompletionTokens = usage.OutputTokens
+	}
 
 	// Compute proxy-elapsed from X-Exporter-Timer header echoed by Ollama.
 	// Used as fallback timing when upstream omits per-field timing (common for
-	// streaming mode or minimal /v1/chat/completions responses).
+	// streaming mode or minimal /v1/chat/completions responses, and the Messages API).
 	if resp != nil {
 		parsed.OpenAITiming.ProxyElapsedMs = proxyElapsedMs(resp)
 	}
@@ -414,6 +420,46 @@ func (p *Proxy) parseOpenAI(body []byte, resp *http.Response) (model string, inf
 	if usage.CompletionTime > 0 {
 		parsed.EvalDuration = float64(usage.CompletionTime) / msToSec
 		parsed.OpenAITiming.CompletionTime = usage.CompletionTime
+	}
+
+	// Derive proxy-elapsed as total_time fallback when upstream omits it.
+	if parsed.OpenAITiming.TotalTime == 0 && parsed.OpenAITiming.ProxyElapsedMs > 0 {
+		parsed.OpenAITiming.TotalTime = parsed.OpenAITiming.ProxyElapsedMs
+		parsed.DurationSeconds = float64(parsed.OpenAITiming.TotalTime) / msToSec
+	}
+
+	// Derive prompt/completion timing from proxy-elapsed when upstream omits them.
+	// Split proxy-elapsed proportionally: prompt gets elapsed * prompt_tokens/(prompt+completion),
+	// completion gets the remainder. This is a heuristic; per-field timings are rough.
+	if parsed.PromptDuration == 0 && parsed.EvalDuration == 0 && parsed.OpenAITiming.ProxyElapsedMs > 0 {
+		totalTokens := parsed.PromptTokens + parsed.CompletionTokens
+		if totalTokens > 0 {
+			promptRatio := float64(parsed.PromptTokens) / float64(totalTokens)
+			parsed.OpenAITiming.PromptTime = int64(float64(parsed.OpenAITiming.ProxyElapsedMs) * promptRatio)
+			parsed.PromptDuration = float64(parsed.OpenAITiming.PromptTime) / msToSec
+			parsed.OpenAITiming.CompletionTime = parsed.OpenAITiming.ProxyElapsedMs - parsed.OpenAITiming.PromptTime
+			parsed.EvalDuration = float64(parsed.OpenAITiming.CompletionTime) / msToSec
+		} else if parsed.PromptTokens > 0 {
+			// Only prompt tokens — treat entire elapsed as prompt.
+			parsed.OpenAITiming.PromptTime = parsed.OpenAITiming.ProxyElapsedMs
+			parsed.PromptDuration = float64(parsed.OpenAITiming.PromptTime) / msToSec
+		} else if parsed.CompletionTokens > 0 {
+			// Only completion tokens — treat entire elapsed as completion.
+			parsed.OpenAITiming.CompletionTime = parsed.OpenAITiming.ProxyElapsedMs
+			parsed.EvalDuration = float64(parsed.OpenAITiming.CompletionTime) / msToSec
+		}
+	} else if parsed.PromptDuration == 0 && parsed.OpenAITiming.ProxyElapsedMs > 0 {
+		// Partial: only prompt missing.
+		parsed.OpenAITiming.PromptTime = parsed.OpenAITiming.ProxyElapsedMs - parsed.OpenAITiming.CompletionTime
+		if parsed.OpenAITiming.PromptTime > 0 {
+			parsed.PromptDuration = float64(parsed.OpenAITiming.PromptTime) / msToSec
+		}
+	} else if parsed.EvalDuration == 0 && parsed.OpenAITiming.ProxyElapsedMs > 0 {
+		// Partial: only completion missing.
+		parsed.OpenAITiming.CompletionTime = parsed.OpenAITiming.ProxyElapsedMs - parsed.OpenAITiming.PromptTime
+		if parsed.OpenAITiming.CompletionTime > 0 {
+			parsed.EvalDuration = float64(parsed.OpenAITiming.CompletionTime) / msToSec
+		}
 	}
 
 	// Model name must come from the request body — not all v1 responses include it.

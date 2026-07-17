@@ -73,6 +73,11 @@ type OpenAIUsage struct {
 	TotalTime      int64 `json:"total_time"`
 	PromptTime     int64 `json:"prompt_time"`
 	CompletionTime int64 `json:"completion_time"`
+
+	// Messages API (/v1/messages) uses different names for token counts.
+	// parseOpenAI falls back to these when the primary fields are absent.
+	InputTokens    int64 `json:"input_tokens"`
+	OutputTokens   int64 `json:"output_tokens"`
 }
 
 // OpenAIChatCompletionResponse mirrors the structure returned by Ollama's /v1/chat/completions endpoint.
