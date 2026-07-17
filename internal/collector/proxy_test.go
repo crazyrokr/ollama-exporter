@@ -1271,6 +1271,7 @@ func TestProxy_MessagesPath_PartialTimingCompletionMissing(t *testing.T) {
 		"prompt_time": float64(1500),
 	})
 	resp := makeV1Resp("/v1/messages", msgBody)
+	defer resp.Body.Close()
 	resp.Request.AddCookie(&http.Cookie{
 		Name:  proxyTimerCookie,
 		Value: fmt.Sprintf("%d", time.Now().Add(-time.Duration(proxyElapsedMs)*time.Millisecond).UnixMilli()),
@@ -1292,8 +1293,8 @@ func TestProxy_MessagesPath_PartialTimingCompletionMissing(t *testing.T) {
 		t.Errorf("prompt_time = %d, want 1500 (upstream)", parsed.OpenAITiming.PromptTime)
 	}
 	wantCompletionTime := proxyElapsedMs - 1500
-	if parsed.OpenAITiming.CompletionTime != wantCompletionTime {
-		t.Errorf("completion_time = %d, want %d (proxy_elapsed - prompt_time)", parsed.OpenAITiming.CompletionTime, wantCompletionTime)
+	if diff := parsed.OpenAITiming.CompletionTime - wantCompletionTime; diff < -2 || diff > 2 {
+		t.Errorf("completion_time = %d, want ~%d (proxy_elapsed - prompt_time ±2ms tolerance for clock drift)", parsed.OpenAITiming.CompletionTime, wantCompletionTime)
 	}
 }
 
@@ -1313,6 +1314,7 @@ func TestProxy_MessagesPath_PartialTimingPromptMissing(t *testing.T) {
 		},
 	})
 	resp := makeV1Resp("/v1/messages", msgBodyWithTiming)
+	defer resp.Body.Close()
 	resp.Request.AddCookie(&http.Cookie{
 		Name:  proxyTimerCookie,
 		Value: fmt.Sprintf("%d", time.Now().Add(-time.Duration(proxyElapsedMs)*time.Millisecond).UnixMilli()),

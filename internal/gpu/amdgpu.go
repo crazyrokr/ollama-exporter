@@ -204,7 +204,11 @@ func (c *Collector) collectPower(d device, gpu string) {
 
 func (c *Collector) collectClocks(d device, gpu string) {
 	for _, name := range []string{"pp_dpm_sclk", "pp_dpm_mclk"} {
-		data, _ := os.ReadFile(filepath.Join(d.sysfsPath, name)) // ignore error; parseDPMFile will report it
+		data, err := os.ReadFile(filepath.Join(d.sysfsPath, name)) //nolint:gosec // G304: path constructed from trusted sysfs base and hardcoded slice
+		if err != nil {
+			slog.Debug("gpu: file read failed", "gpu", gpu, "file", name, "err", err)
+			continue
+		}
 		mhz, err := parseDPMContent(string(data))
 		if err != nil {
 			slog.Debug("gpu: clock unavailable", "gpu", gpu, "file", name, "err", err, "available_lines", strings.Count(string(data), "\n")+1)
@@ -310,31 +314,8 @@ func resolveHwmon(devPath string) string {
 	return matches[0]
 }
 
-// parseDPMFile reads a pp_dpm_sclk or pp_dpm_mclk file and returns the clock
-// speed in MHz for the currently active P-state.
-//
-// Two formats are supported:
-//
-//   - Classic (pre-RDNA3): one entry per line, "*" marks active P-state.
-//     0: 500Mhz
-//     1: 1000Mhz
-//     2: 1750Mhz *
-//
-//   - Table (RDNA3+): indexed sections with labeled rows for each clock domain.
-//     [0]
-//     sclk 0 300000000
-//     mclk 0 600000000
-//     ...
-func parseDPMFile(path string) (int, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // G304: path constructed from trusted sysfs base
-	if err != nil {
-		return 0, err
-	}
-	return parseDPMContent(string(data))
-}
-
-// parseDPMContent is the pure-logic counterpart of parseDPMFile, split out for
-// unit testability without touching the filesystem.
+// parseDPMContent parses a pp_dpm_sclk or pp_dpm_mclk file and returns the clock
+// speed in MHz for the currently active P-state, split out for unit testability.
 func parseDPMContent(content string) (int, error) {
 	lines := strings.Split(content, "\n")
 

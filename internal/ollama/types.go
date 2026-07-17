@@ -76,8 +76,8 @@ type OpenAIUsage struct {
 
 	// Messages API (/v1/messages) uses different names for token counts.
 	// parseOpenAI falls back to these when the primary fields are absent.
-	InputTokens    int64 `json:"input_tokens"`
-	OutputTokens   int64 `json:"output_tokens"`
+	InputTokens  int64 `json:"input_tokens"`
+	OutputTokens int64 `json:"output_tokens"`
 }
 
 // OpenAIChatCompletionResponse mirrors the structure returned by Ollama's /v1/chat/completions endpoint.
