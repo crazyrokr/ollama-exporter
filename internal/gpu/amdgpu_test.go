@@ -314,6 +314,7 @@ func TestParseDPMContent(t *testing.T) {
 		wantMHz int
 		wantErr bool
 	}{
+		// ── classic format (pre-RDNA3) ──────────────────────────────────────
 		{
 			name:    "last entry active",
 			content: "0: 500Mhz\n1: 1000Mhz\n2: 1750Mhz *\n",
@@ -340,19 +341,19 @@ func TestParseDPMContent(t *testing.T) {
 			wantMHz: 875,
 		},
 		{
-			name:    "no active line",
+			name:    "trailing whitespace on active line",
+			content: "0: 500Mhz\n2: 1750Mhz *   \n",
+			wantMHz: 1750,
+		},
+		{
+			name:    "no active marker falls back to last entry",
 			content: "0: 300Mhz\n1: 1000Mhz\n",
-			wantErr: true,
+			wantMHz: 1000,
 		},
 		{
 			name:    "empty content",
 			content: "",
 			wantErr: true,
-		},
-		{
-			name:    "trailing whitespace on active line",
-			content: "0: 500Mhz\n2: 1750Mhz *   \n",
-			wantMHz: 1750,
 		},
 	}
 

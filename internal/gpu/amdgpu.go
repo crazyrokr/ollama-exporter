@@ -203,16 +203,18 @@ func (c *Collector) collectPower(d device, gpu string) {
 }
 
 func (c *Collector) collectClocks(d device, gpu string) {
-	if mhz, err := parseDPMFile(filepath.Join(d.sysfsPath, "pp_dpm_sclk")); err == nil {
-		c.m.Clock.WithLabelValues(gpu, d.name, "gpu").Set(float64(mhz))
-	} else {
-		slog.Debug("gpu: pp_dpm_sclk unavailable", "gpu", gpu, "err", err)
-	}
-
-	if mhz, err := parseDPMFile(filepath.Join(d.sysfsPath, "pp_dpm_mclk")); err == nil {
-		c.m.Clock.WithLabelValues(gpu, d.name, "memory").Set(float64(mhz))
-	} else {
-		slog.Debug("gpu: pp_dpm_mclk unavailable", "gpu", gpu, "err", err)
+	for _, name := range []string{"pp_dpm_sclk", "pp_dpm_mclk"} {
+		data, _ := os.ReadFile(filepath.Join(d.sysfsPath, name)) // ignore error; parseDPMFile will report it
+		mhz, err := parseDPMContent(string(data))
+		if err != nil {
+			slog.Debug("gpu: clock unavailable", "gpu", gpu, "file", name, "err", err, "available_lines", strings.Count(string(data), "\n")+1)
+			continue
+		}
+		typ := "gpu"
+		if name == "pp_dpm_mclk" {
+			typ = "memory"
+		}
+		c.m.Clock.WithLabelValues(gpu, d.name, typ).Set(float64(mhz))
 	}
 }
 
@@ -309,13 +311,20 @@ func resolveHwmon(devPath string) string {
 }
 
 // parseDPMFile reads a pp_dpm_sclk or pp_dpm_mclk file and returns the clock
-// speed in MHz for the currently active P-state (the line ending with " *").
+// speed in MHz for the currently active P-state.
 //
-// Example file content:
+// Two formats are supported:
 //
-//	0: 300Mhz
-//	1: 1000Mhz
-//	2: 1750Mhz *
+//   - Classic (pre-RDNA3): one entry per line, "*" marks active P-state.
+//     0: 500Mhz
+//     1: 1000Mhz
+//     2: 1750Mhz *
+//
+//   - Table (RDNA3+): indexed sections with labeled rows for each clock domain.
+//     [0]
+//     sclk 0 300000000
+//     mclk 0 600000000
+//     ...
 func parseDPMFile(path string) (int, error) {
 	data, err := os.ReadFile(path) //nolint:gosec // G304: path constructed from trusted sysfs base
 	if err != nil {
@@ -327,28 +336,65 @@ func parseDPMFile(path string) (int, error) {
 // parseDPMContent is the pure-logic counterpart of parseDPMFile, split out for
 // unit testability without touching the filesystem.
 func parseDPMContent(content string) (int, error) {
-	for _, line := range strings.Split(content, "\n") {
-		line = strings.TrimSpace(line)
+	lines := strings.Split(content, "\n")
+
+	// First pass: look for a line marked with "*".
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
 		if !strings.HasSuffix(line, "*") {
 			continue
 		}
-		// Strip the trailing " *" marker.
 		line = strings.TrimSpace(strings.TrimSuffix(line, "*"))
+		return extractMHz(line)
+	}
 
-		// Remaining format: "N: VALUEMhz" — the MHz value is always the last field.
-		parts := strings.Fields(line)
-		if len(parts) == 0 {
+	// No active marker found — fall back to the highest frequency entry.
+	// Newer AMD GPUs (RDNA3/RDNA4) sometimes list all supported clocks without
+	// marking an active one; the maximum value is the top supported frequency.
+	var maxMhz int
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" {
 			continue
 		}
-		raw := strings.ToLower(parts[len(parts)-1])
+		if mhz, err := extractMHz(line); err == nil && mhz > maxMhz {
+			maxMhz = mhz
+		}
+	}
+	if maxMhz > 0 {
+		return maxMhz, nil
+	}
+
+	return 0, fmt.Errorf("no active clock entry (marked with *) found")
+}
+
+// extractMHz pulls all MHz values from a DPM line and returns the maximum.
+// Handles both "N: VALUEMhz" (classic) and bare numbers.
+func extractMHz(line string) (int, error) {
+	var max int
+	found := false
+	for _, part := range strings.Fields(line) {
+		raw := strings.ToLower(part)
+		if !strings.HasSuffix(raw, "mhz") {
+			continue
+		}
 		raw = strings.TrimSuffix(raw, "mhz")
 		mhz, err := strconv.Atoi(raw)
 		if err != nil {
-			return 0, fmt.Errorf("parse MHz value from %q: %w", parts[len(parts)-1], err)
+			continue
 		}
-		return mhz, nil
+		found = true
+		if mhz > max {
+			max = mhz
+		}
 	}
-	return 0, fmt.Errorf("no active clock entry (marked with *) found")
+	if !found {
+		return 0, fmt.Errorf("no MHz value in %q", line)
+	}
+	return max, nil
 }
 
 // readUint64File reads a sysfs file that contains a single decimal uint64.
