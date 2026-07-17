@@ -2,7 +2,10 @@ package collector
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -77,6 +80,35 @@ func (p *Poller) scrape(ctx context.Context) {
 		p.metrics.ModelLoaded.WithLabelValues(labels...).Set(1)
 		p.metrics.ModelVRAMBytes.WithLabelValues(labels...).Set(float64(m.SizeVRAM))
 
+		if m.SizeVRAM > 0 {
+			paramCount := parseParamCount(m.Name)
+			if paramCount > 0 {
+				weightBytes := paramCount * int64(2) // FP16 weights
+				if kvCacheBytes := m.SizeVRAM - weightBytes; kvCacheBytes > 0 {
+					var contextLength float64
+					if info.ContextLength > 0 {
+						contextLength = float64(info.ContextLength)
+					} else {
+						contextLength = estimateContextFromParams(paramCount)
+					}
+					perTokenCost := estimatePerTokenCost(m.Name, info)
+					if perTokenCost <= 0 {
+						perTokenCost = 512.0 // default fallback
+					}
+					vramTokens := kvCacheBytes / int64(perTokenCost)
+					p.metrics.ModelVRAMTokensTotal.WithLabelValues(labels...).Set(float64(vramTokens))
+					if contextLength > 0 {
+						p.metrics.ModelContextLength.WithLabelValues(labels...).Set(contextLength)
+						utilRatio := float64(vramTokens) / contextLength
+						if utilRatio > 1.0 {
+							utilRatio = 1.0
+						}
+						p.metrics.KVCacheUtilizationAll.WithLabelValues(labels...).Set(utilRatio)
+					}
+				}
+			}
+		}
+
 		currentLoaded[m.Name] = true
 
 		if !p.prevLoaded[m.Name] {
@@ -98,6 +130,9 @@ func (p *Poller) scrape(ctx context.Context) {
 			info := p.mc.Get(ctx, name)
 			p.metrics.ModelLoaded.WithLabelValues(name, info.Family, info.Quant).Set(0)
 			p.metrics.ModelVRAMBytes.WithLabelValues(name, info.Family, info.Quant).Set(0)
+			p.metrics.ModelVRAMTokensTotal.WithLabelValues(name, info.Family, info.Quant).Set(0)
+			p.metrics.ModelContextLength.WithLabelValues(name, info.Family, info.Quant).Set(0)
+			p.metrics.KVCacheUtilizationAll.WithLabelValues(name, info.Family, info.Quant).Set(0)
 			p.metrics.ModelUnloadTotal.WithLabelValues(name, info.Family, info.Quant).Inc()
 			p.metrics.ModelUnloadEventsTotal.WithLabelValues(name).Inc()
 		}
@@ -105,4 +140,82 @@ func (p *Poller) scrape(ctx context.Context) {
 
 	p.prevLoaded = currentLoaded
 	p.initialized = true
+}
+
+// parseParamCount extracts the parameter count from an Ollama model tag.
+// e.g. "llama3:8b" → 8e9, "phi3:mini" → 0 (unparseable), "mixtral:8x7b" → 8e9.
+func parseParamCount(tag string) int64 {
+	_, afterColon, found := strings.Cut(tag, ":")
+	if !found || afterColon == "" {
+		return 0
+	}
+	// Extract the leading numeric part (handles "8b", "8x7b", etc.).
+	var count float64
+	n, err := fmt.Sscanf(afterColon, "%f", &count)
+	if n != 1 || err != nil || count <= 0 {
+		return 0
+	}
+	return int64(count * 1e9)
+}
+
+// estimateContextFromParams returns a rough context length estimate based on
+// the model's parameter count. Used as a fallback when /api/show is unavailable.
+func estimateContextFromParams(params int64) float64 {
+	if params >= 70e9 {
+		return 131_072 // ~128k for very large models
+	} else if params >= 40e9 {
+		return 65_536
+	} else if params >= 13e9 {
+		return 131_072 // llama-3.1-13b uses 128k
+	}
+	return 8_192 // default for small models (7B and below)
+}
+
+// estimatePerTokenCost estimates the bytes per token for KV cache memory based on
+// the model's architecture parameters. Returns 0 when inputs are unavailable so
+// callers can use their own default.
+func estimatePerTokenCost(modelName string, info ModelInfo) float64 {
+	if info.ContextLength <= 0 {
+		return 0
+	}
+	paramCount := parseParamCount(modelName)
+	if paramCount <= 0 {
+		return 0
+	}
+
+	nLayers := estimateNLayers(info, paramCount)
+	numQueryHeads := estimateNumQueryHeads(paramCount)
+
+	// head_dim ≈ sqrt(params / (2 * n_layers)) / num_query_heads
+	headDim := math.Sqrt(float64(paramCount)/(2*float64(nLayers))) / float64(numQueryHeads)
+	return float64(nLayers) * 2.0 * headDim
+}
+
+// estimateNLayers returns the actual layer count from API data, falling back to
+// param-count-based heuristics for common model families.
+func estimateNLayers(info ModelInfo, params int64) int64 {
+	if info.NLayers > 0 {
+		return info.NLayers
+	}
+	switch {
+	case params >= 70e9:
+		return 80 // llama-3-70b
+	case params >= 13e9:
+		return 40
+	default:
+		return 32 // llama-3-8b, mistral-7b, etc.
+	}
+}
+
+// estimateNumQueryHeads returns an approximation of the attention head count
+// based on parameter size alone. Architecture-specific heuristics.
+func estimateNumQueryHeads(params int64) int64 {
+	switch {
+	case params >= 70e9:
+		return 64
+	case params >= 40e9:
+		return 8
+	default:
+		return 32 // llama-3-8b has 32; mistral-7b has 8 (heuristic underestimates)
+	}
 }

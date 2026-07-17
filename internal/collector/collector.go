@@ -3,6 +3,7 @@ package collector
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -25,7 +26,11 @@ type Collector struct {
 
 // New constructs a Collector, registering all metrics with reg.
 func New(cfg *config.Config, reg prometheus.Registerer) (*Collector, error) {
-	m := metrics.New(reg)
+	regTyped, ok := reg.(*prometheus.Registry)
+	if !ok {
+		return nil, fmt.Errorf("registerer is not a prometheus Registry")
+	}
+	m := metrics.New(regTyped)
 	client := ollama.NewClient(cfg.OllamaURL, cfg.Debug.LogRequests)
 	mc := NewModelCache(client)
 

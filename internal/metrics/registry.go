@@ -2,10 +2,16 @@
 // No collection logic lives here — this package is pure metric registration.
 package metrics
 
-import "github.com/prometheus/client_golang/prometheus"
+import (
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
+)
 
 // Metrics holds all registered Prometheus collectors.
 type Metrics struct {
+	// registry is the prometheus.Registry used at construction.
+	registry *prometheus.Registry
+
 	// Health
 	Up *prometheus.GaugeVec
 
@@ -29,11 +35,26 @@ type Metrics struct {
 	RequestsInFlight               *prometheus.GaugeVec
 	RequestsTotal                  *prometheus.CounterVec
 	KVCachePressureRatio           *prometheus.GaugeVec
+
+	// Raw token counters for usage accounting.
+	PromptTokensTotal     *prometheus.CounterVec
+	CompletionTokensTotal *prometheus.CounterVec
+
+	// Model context-window / KV cache signals (poller-derived).
+	ModelVRAMTokensTotal  *prometheus.GaugeVec
+	ModelContextLength    *prometheus.GaugeVec
+	KVCacheUtilizationAll *prometheus.GaugeVec
+}
+
+// Gather returns all registered metrics from the underlying registry.
+func (m *Metrics) Gather() ([]*dto.MetricFamily, error) {
+	return m.registry.Gather()
 }
 
 // New constructs and registers all metrics with the given registry.
-func New(reg prometheus.Registerer) *Metrics {
+func New(reg *prometheus.Registry) *Metrics {
 	m := &Metrics{
+		registry: reg,
 		Up: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: "ollama",
 			Name:      "up",
@@ -147,9 +168,41 @@ func New(reg prometheus.Registerer) *Metrics {
 			Name:      "kv_cache_pressure_ratio",
 			Help:      "Derived KV cache pressure: prompt_eval_duration_ns / prompt_eval_count. Rising values suggest cache misses.",
 		}, []string{"model", "family", "quant"}),
+
+		// Raw token counters for usage accounting.
+		PromptTokensTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "ollama",
+			Name:      "prompt_tokens_total",
+			Help:      "Cumulative number of prompt tokens processed, by model and quantization.",
+		}, []string{"model", "family", "quant"}),
+
+		CompletionTokensTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "ollama",
+			Name:      "completion_tokens_total",
+			Help:      "Cumulative number of completion (output) tokens generated, by model and quantization.",
+		}, []string{"model", "family", "quant"}),
+
+		// Model context-window / KV cache signals (poller-derived).
+		ModelVRAMTokensTotal: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: "ollama",
+			Name:      "model_vram_tokens_total",
+			Help:      "Approximate number of tokens currently occupying VRAM KV cache for the loaded model.",
+		}, []string{"model", "family", "quant"}),
+
+		ModelContextLength: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: "ollama",
+			Name:      "model_context_length",
+			Help:      "Maximum context window size in tokens for the loaded model, sourced from /api/show.",
+		}, []string{"model", "family", "quant"}),
+
+		KVCacheUtilizationAll: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: "ollama",
+			Name:      "kv_cache_utilization_ratio",
+			Help:      "Ratio of KV cache slots currently used to total available context length. 0.0–1.0; rising values suggest imminent eviction.",
+		}, []string{"model", "family", "quant"}),
 	}
 
-	reg.MustRegister(
+	m.registry.MustRegister(
 		m.Up,
 		m.ModelLoaded,
 		m.ModelVRAMBytes,
@@ -168,6 +221,11 @@ func New(reg prometheus.Registerer) *Metrics {
 		m.RequestsInFlight,
 		m.RequestsTotal,
 		m.KVCachePressureRatio,
+		m.PromptTokensTotal,
+		m.CompletionTokensTotal,
+		m.ModelVRAMTokensTotal,
+		m.ModelContextLength,
+		m.KVCacheUtilizationAll,
 	)
 
 	return m
