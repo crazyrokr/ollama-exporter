@@ -8,10 +8,12 @@ import (
 	"github.com/crazyrokr/ollama-exporter/internal/ollama"
 )
 
-// ModelInfo holds the resolved family and quantization for a model.
+// ModelInfo holds the resolved family, quantization, context window, and architecture for a model.
 type ModelInfo struct {
-	Family string
-	Quant  string
+	Family        string
+	Quant         string
+	ContextLength int64 // maximum context window from /api/show; zero if unknown
+	NLayers       int64 // number of transformer layers from /api/show; zero if unknown
 }
 
 // ModelCache is a thread-safe, write-once cache of ModelInfo keyed by model name.
@@ -75,7 +77,17 @@ func (mc *ModelCache) fetch(ctx context.Context, model string) ModelInfo {
 		quant = "unknown"
 	}
 
-	return ModelInfo{Family: family, Quant: quant}
+	ctxLen := int64(0)
+	if resp.Details.ContextLength > 0 {
+		ctxLen = resp.Details.ContextLength
+	}
+
+	nLayers := int64(0)
+	if resp.Details.NLayers > 0 {
+		nLayers = resp.Details.NLayers
+	}
+
+	return ModelInfo{Family: family, Quant: quant, ContextLength: ctxLen, NLayers: nLayers}
 }
 
 // parseModelName extracts family and quantization labels from an Ollama model tag.
