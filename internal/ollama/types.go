@@ -44,6 +44,8 @@ type ModelDetails struct {
 	QuantizationLevel string `json:"quantization_level"`
 	Family            string `json:"family"`
 	ParameterSize     string `json:"parameter_size"`
+	NLayers           int64  `json:"n_layers"`
+	ContextLength     int64  `json:"context_length"`
 }
 
 // GenerateResponse is the final (done=true) chunk from /api/generate or /api/chat.
@@ -66,9 +68,11 @@ type OpenAIUsage struct {
 	CompletionTokens int64 `json:"completion_tokens"`
 	TotalTokens      int64 `json:"total_tokens"`
 	// TotalTime, PromptTime, CompletionTime are in milliseconds.
-	TotalTime      int64 `json:"total_time,omitempty"`
-	PromptTime     int64 `json:"prompt_time,omitempty"`
-	CompletionTime int64 `json:"completion_time,omitempty"`
+	// The caller (parseOpenAI) distinguishes "field not sent" from "sent as 0"
+	// by checking if each field is > 0 before recording metrics.
+	TotalTime      int64 `json:"total_time"`
+	PromptTime     int64 `json:"prompt_time"`
+	CompletionTime int64 `json:"completion_time"`
 }
 
 // OpenAIChatCompletionResponse mirrors the structure returned by Ollama's /v1/chat/completions endpoint.
