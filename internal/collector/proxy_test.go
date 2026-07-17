@@ -3,15 +3,18 @@ package collector
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	io_prometheus_client "github.com/prometheus/client_model/go"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/crazyrokr/ollama-exporter/internal/config"
 	"github.com/crazyrokr/ollama-exporter/internal/metrics"
@@ -91,6 +94,20 @@ func newTestProxy(t *testing.T, excludePaths []string) (*Proxy, *prometheus.Regi
 		excludePaths: excluded,
 	}
 	return proxy, reg
+}
+
+// getMetricValue extracts the numeric value from any metric type.
+func getMetricValue(m *io_prometheus_client.Metric) float64 {
+	if v := m.GetGauge(); v != nil {
+		return v.GetValue()
+	}
+	if v := m.GetCounter(); v != nil {
+		return v.GetValue()
+	}
+	if v := m.GetHistogram(); v != nil {
+		return v.GetSampleSum()
+	}
+	return 0
 }
 
 // noop is a trivial upstream handler that always returns 200.
@@ -555,5 +572,530 @@ func TestProxy_ModifyResponse_LogRequests_LogsResponseBody(t *testing.T) {
 	}
 	if !strings.Contains(output, "/api/generate") {
 		t.Errorf("log output should contain endpoint, got: %s", output)
+	}
+}
+
+func v1UsageBodyPartial(model string, promptTokens, completionTokens int64,
+	//nolint:unparam // totalTime param kept for future test flexibility
+	totalTime, promptTime, completionTime *int64) []byte {
+	usage := map[string]interface{}{
+		"prompt_tokens":     promptTokens,
+		"completion_tokens": completionTokens,
+		"total_tokens":      promptTokens + completionTokens,
+	}
+	if totalTime != nil {
+		usage["total_time"] = float64(*totalTime)
+	}
+	if promptTime != nil {
+		usage["prompt_time"] = float64(*promptTime)
+	}
+	if completionTime != nil {
+		usage["completion_time"] = float64(*completionTime)
+	}
+	b, _ := json.Marshal(map[string]interface{}{
+		"id":     "chatcmpl-partial",
+		"object": "chat.completion",
+		"model":  model,
+		"usage":  usage,
+	})
+	return b
+}
+
+// histCounterValue sums the CounterValue across all label combinations for a
+// counter metric family gathered from reg.
+func histCounterValue(t *testing.T, reg *prometheus.Registry, name string) uint64 {
+	t.Helper()
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	for _, mf := range mfs {
+		if mf.GetName() == name && mf.GetType() == io_prometheus_client.MetricType_COUNTER {
+			var total float64
+			for _, m := range mf.GetMetric() {
+				total += m.GetCounter().GetValue()
+			}
+			return uint64(total)
+		}
+	}
+	return 0
+}
+
+func TestProxy_V1ChatCompletionPath_MissingTimingFields_RecordsTokenCounts(t *testing.T) {
+	// When Ollama omits timing fields from the /v1/* response, token counts
+	// should still be recorded and diagnostic logs emitted.
+	defaultExclude := []string{"/", "/api/ps", "/api/tags", "/api/show", "/api/version"}
+
+	var logBuf bytes.Buffer
+	logHandler := slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})
+	slog.SetDefault(slog.New(logHandler))
+
+	proxy, reg := newTestProxy(t, defaultExclude)
+
+	reqBody, _ := json.Marshal(map[string]string{"model": "llama3:8b"})
+	handler := proxy.instrumentedHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(reqBody)))
+
+	gotProxy := proxyHistSampleCount(t, reg)
+	if gotProxy != 1 {
+		t.Errorf("proxy_request_duration_seconds sample count = %d, want 1", gotProxy)
+	}
+
+	resp := makeV1Resp("/v1/chat/completions", v1UsageBodyPartial("llama3:8b", 50, 200, nil, nil, nil))
+
+	if err := proxy.modifyResponse(resp); err != nil {
+		t.Fatalf("modifyResponse: %v", err)
+	}
+	defer resp.Body.Close()
+
+	gotUpstream := upstreamHistSampleCount(t, reg)
+	if gotUpstream != 0 {
+		t.Errorf("upstream_request_duration_seconds sample count = %d (want 0 — total_time omitted)", gotUpstream)
+	}
+
+	gotRequestsTotal := histCounterValue(t, reg, "ollama_requests_total")
+	if gotRequestsTotal != 1 {
+		t.Errorf("requests_total = %d, want 1", gotRequestsTotal)
+	}
+
+	output := logBuf.String()
+	for _, field := range []string{"total_time", "prompt_time", "completion_time"} {
+		if !strings.Contains(output, field) {
+			t.Errorf("diagnostic log should mention '%s' omission, got:\n%s", field, output)
+		}
+	}
+}
+
+func TestProxy_V1ChatCompletionPath_PartialTimingFields_RecordsAvailableMetrics(t *testing.T) {
+	// When Ollama sends only some timing fields, those metrics should record
+	// while the others are skipped with a diagnostic log.
+	defaultExclude := []string{"/", "/api/ps", "/api/tags", "/api/show", "/api/version"}
+
+	var logBuf bytes.Buffer
+	logHandler := slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})
+	slog.SetDefault(slog.New(logHandler))
+
+	proxy, reg := newTestProxy(t, defaultExclude)
+
+	reqBody, _ := json.Marshal(map[string]string{"model": "llama3:8b"})
+	handler := proxy.instrumentedHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(reqBody)))
+
+	completionTime := int64(1500) // only completion_time present
+	resp := makeV1Resp("/v1/chat/completions", v1UsageBodyPartial("llama3:8b", 50, 200, nil, nil, &completionTime))
+
+	if err := proxy.modifyResponse(resp); err != nil {
+		t.Fatalf("modifyResponse: %v", err)
+	}
+	defer resp.Body.Close()
+
+	gotUpstream := upstreamHistSampleCount(t, reg)
+	if gotUpstream != 0 {
+		t.Errorf("upstream_request_duration_seconds sample count = %d (want 0 — total_time omitted)", gotUpstream)
+	}
+
+	// Verify tokens_per_second was set (completion_tokens=200, completion_time=1.5s)
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	foundTPS := false
+	for _, mf := range mfs {
+		if mf.GetName() == "ollama_tokens_per_second" {
+			got := mf.GetMetric()[0].GetGauge().GetValue()
+			want := float64(200) / 1.5
+			if got != want {
+				t.Errorf("tokens_per_second = %f, want %f", got, want)
+			}
+			foundTPS = true
+		}
+	}
+	if !foundTPS {
+		t.Error("ollama_tokens_per_second not found in metrics")
+	}
+
+	output := logBuf.String()
+	// Should log that total_time and prompt_time are missing
+	for _, field := range []string{"total_time", "prompt_time"} {
+		if !strings.Contains(output, field) {
+			t.Errorf("diagnostic log should mention '%s' omission, got:\n%s", field, output)
+		}
+	}
+}
+
+func TestProxy_V1CompletionsPath_EmptyUsage_SkipsGracefully(t *testing.T) {
+	// A response with an empty usage object (no tokens, no timing) should not
+	// record any per-request metrics but must not panic or return an error.
+	defaultExclude := []string{"/", "/api/ps", "/api/tags", "/api/show", "/api/version"}
+
+	proxy, reg := newTestProxy(t, defaultExclude)
+
+	reqBody, _ := json.Marshal(map[string]string{"model": "llama3:8b"})
+	handler := proxy.instrumentedHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/completions", bytes.NewReader(reqBody)))
+
+	gotProxy := proxyHistSampleCount(t, reg)
+	if gotProxy != 1 {
+		t.Errorf("proxy_request_duration_seconds sample count = %d, want 1", gotProxy)
+	}
+
+	// Build a response with an empty usage object.
+	emptyUsageBody, _ := json.Marshal(map[string]interface{}{
+		"id":      "cmpl-empty-usage",
+		"object":  "text_completion",
+		"model":   "llama3:8b",
+		"choices": []map[string]string{{"text": "hello world"}},
+		"usage":   map[string]interface{}{},
+	})
+
+	resp := makeV1Resp("/v1/completions", emptyUsageBody)
+
+	if err := proxy.modifyResponse(resp); err != nil {
+		t.Fatalf("modifyResponse returned error (should be nil): %v", err)
+	}
+	defer resp.Body.Close()
+
+	// RequestsTotal should NOT increment because there are no tokens and no timing data —
+	// nothing meaningful to record for a response that didn't produce any usage.
+	gotRequestsTotal := histCounterValue(t, reg, "ollama_requests_total")
+	if gotRequestsTotal != 0 {
+		t.Errorf("requests_total = %d (want 0 — no usage tokens or timing data)", gotRequestsTotal)
+	}
+
+	// No derived gauges should be present.
+	for _, name := range []string{"ollama_tokens_per_second", "ollama_prompt_tokens_per_second"} {
+		mfs, err := reg.Gather()
+		if err != nil {
+			t.Fatalf("gather: %v", err)
+		}
+		for _, mf := range mfs {
+			if mf.GetName() == name && len(mf.GetMetric()) > 0 {
+				t.Errorf("%s should not have any metrics, got %d metric(s)", name, len(mf.GetMetric()))
+			}
+		}
+	}
+}
+
+func TestProxy_V1ChatCompletionPath_GaugeMetrics_RecordedWithPartialTiming(t *testing.T) {
+	// When timing data arrives partially, gauges should still record for the
+	// fields that are available. Upstream duration records 0 when total_time is missing.
+	defaultExclude := []string{"/", "/api/ps", "/api/tags", "/api/show", "/api/version"}
+
+	var logBuf bytes.Buffer
+	logHandler := slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})
+	slog.SetDefault(slog.New(logHandler))
+
+	proxy, reg := newTestProxy(t, defaultExclude)
+
+	reqBody, _ := json.Marshal(map[string]string{"model": "mistral:7b"})
+	handler := proxy.instrumentedHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(reqBody)))
+
+	promptTime := int64(200)
+	resp := makeV1Resp("/v1/chat/completions", v1UsageBodyPartial("mistral:7b", 100, 500, nil, &promptTime, nil))
+
+	if err := proxy.modifyResponse(resp); err != nil {
+		t.Fatalf("modifyResponse: %v", err)
+	}
+	defer resp.Body.Close()
+
+	gotRequestsTotal := histCounterValue(t, reg, "ollama_requests_total")
+	if gotRequestsTotal != 1 {
+		t.Errorf("requests_total = %d (want 1)", gotRequestsTotal)
+	}
+
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	for _, mf := range mfs {
+		switch mf.GetName() {
+		case "ollama_prompt_tokens_per_second":
+			got := mf.GetMetric()[0].GetGauge().GetValue()
+			want := float64(100) / 0.2
+			if got != want {
+				t.Errorf("prompt_tokens_per_second = %f, want %f", got, want)
+			}
+		case "ollama_upstream_request_duration_seconds":
+			got := mf.GetMetric()[0].GetHistogram().GetSampleSum()
+			if got != 0 {
+				t.Errorf("upstream duration sum = %f (want 0 — total_time omitted)", got)
+			}
+		}
+	}
+
+	output := logBuf.String()
+	for _, field := range []string{"total_time", "completion_time"} {
+		if !strings.Contains(output, field) {
+			t.Errorf("diagnostic log should mention '%s' omission, got:\n%s", field, output)
+		}
+	}
+}
+
+// natResponseBody constructs a JSON byte slice for a native /api/generate or /api/chat done-response.
+func natResponseBody(model string, promptTokens, completionTokens int64,
+	totalDuration, loadDuration, promptEvalDuration float64) []byte {
+	return []byte(`{"done":true,"eval_count":` +
+		fmt.Sprintf("%d", completionTokens) + `,"eval_duration":` +
+		fmt.Sprintf("%d", int64(500_000_000)) + `,"load_duration":` +
+		fmt.Sprintf("%d", int64(loadDuration)) + `,"model":"` + model + `","prompt_eval_count":` +
+		fmt.Sprintf("%d", promptTokens) + `,"prompt_eval_duration":` +
+		fmt.Sprintf("%d", int64(promptEvalDuration)) + `,"total_duration":` + fmt.Sprintf("%d", int64(totalDuration)) + `}`)
+}
+
+func TestProxy_PromptCompletionTokenCountersFromNativePath(t *testing.T) {
+	// Token counters should be recorded when parsing native /api/generate responses.
+	defaultExclude := []string{"/", "/api/ps", "/api/tags", "/api/show", "/api/version"}
+	proxy, reg := newTestProxy(t, defaultExclude)
+
+	respBody := natResponseBody("llama3:8b", 100, 500, 2e9, 500_000_000, 100_000_000)
+	resp := makeV1Resp("/api/generate", respBody)
+
+	if err := proxy.modifyResponse(resp); err != nil {
+		t.Fatalf("modifyResponse: %v", err)
+	}
+	defer resp.Body.Close()
+
+	// Verify prompt_tokens_total was recorded.
+	gotPrompt := testutil.ToFloat64(proxy.metrics.PromptTokensTotal.WithLabelValues("llama3:8b", "llama", "q4_k_m"))
+	if gotPrompt != 100 {
+		t.Errorf("prompt_tokens_total = %f, want 100", gotPrompt)
+	}
+
+	// Verify completion_tokens_total was recorded.
+	gotCompletion := testutil.ToFloat64(proxy.metrics.CompletionTokensTotal.WithLabelValues("llama3:8b", "llama", "q4_k_m"))
+	if gotCompletion != 500 {
+		t.Errorf("completion_tokens_total = %f, want 500", gotCompletion)
+	}
+
+	// Both gauges should be present.
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	foundPrompt, foundCompletion := false, false
+	for _, mf := range mfs {
+		switch mf.GetName() {
+		case "ollama_prompt_tokens_total":
+			foundPrompt = true
+		case "ollama_completion_tokens_total":
+			foundCompletion = true
+		}
+	}
+	if !foundPrompt {
+		t.Error("ollama_prompt_tokens_total not found in metrics")
+	}
+	if !foundCompletion {
+		t.Error("ollama_completion_tokens_total not found in metrics")
+	}
+}
+
+func TestProxy_TokenCountersFromOpenAIPath(t *testing.T) {
+	// Token counters should be recorded when parsing OpenAI /v1/* responses.
+	defaultExclude := []string{"/", "/api/ps", "/api/tags", "/api/show", "/api/version"}
+	proxy, reg := newTestProxy(t, defaultExclude)
+
+	reqBody, _ := json.Marshal(map[string]string{"model": "mistral:7b"})
+	handler := proxy.instrumentedHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(reqBody)))
+
+	resp := makeV1Resp("/v1/chat/completions", v1UsageBody("chatcmpl-789", "chat.completion", "mistral:7b", 250, 1000, 3000, 400, 2600))
+
+	if err := proxy.modifyResponse(resp); err != nil {
+		t.Fatalf("modifyResponse: %v", err)
+	}
+	defer resp.Body.Close()
+
+	// Verify prompt_tokens_total was recorded.
+	gotPrompt := testutil.ToFloat64(proxy.metrics.PromptTokensTotal.WithLabelValues("mistral:7b", "llama", "q4_k_m"))
+	if gotPrompt != 250 {
+		t.Errorf("prompt_tokens_total = %f, want 250", gotPrompt)
+	}
+
+	// Verify completion_tokens_total was recorded.
+	gotCompletion := testutil.ToFloat64(proxy.metrics.CompletionTokensTotal.WithLabelValues("mistral:7b", "llama", "q4_k_m"))
+	if gotCompletion != 1000 {
+		t.Errorf("completion_tokens_total = %f, want 1000", gotCompletion)
+	}
+
+	// Both metrics families should be present.
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	foundPrompt, foundCompletion := false, false
+	for _, mf := range mfs {
+		switch mf.GetName() {
+		case "ollama_prompt_tokens_total":
+			foundPrompt = true
+		case "ollama_completion_tokens_total":
+			foundCompletion = true
+		}
+	}
+	if !foundPrompt {
+		t.Error("ollama_prompt_tokens_total not found in metrics")
+	}
+	if !foundCompletion {
+		t.Error("ollama_completion_tokens_total not found in metrics")
+	}
+}
+
+func TestProxy_TokenCounters_ZeroUsage_Skips(t *testing.T) {
+	// When a response has zero tokens and no timing data, token counters should NOT be recorded.
+	defaultExclude := []string{"/", "/api/ps", "/api/tags", "/api/show", "/api/version"}
+	proxy, _ := newTestProxy(t, defaultExclude)
+
+	reqBody, _ := json.Marshal(map[string]string{"model": "llama3:8b"})
+	handler := proxy.instrumentedHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(reqBody)))
+
+	// Response with zero tokens and no timing fields.
+	resp := makeV1Resp("/v1/chat/completions", v1UsageBodyPartial("llama3:8b", 0, 0, nil, nil, nil))
+
+	if err := proxy.modifyResponse(resp); err != nil {
+		t.Fatalf("modifyResponse: %v", err)
+	}
+	defer resp.Body.Close()
+
+	// Token counters should remain at zero.
+	gotPrompt := testutil.ToFloat64(proxy.metrics.PromptTokensTotal.WithLabelValues("llama3:8b", "llama", "q4_k_m"))
+	if gotPrompt != 0 {
+		t.Errorf("prompt_tokens_total = %f, want 0 (zero usage should skip)", gotPrompt)
+	}
+
+	gotCompletion := testutil.ToFloat64(proxy.metrics.CompletionTokensTotal.WithLabelValues("llama3:8b", "llama", "q4_k_m"))
+	if gotCompletion != 0 {
+		t.Errorf("completion_tokens_total = %f, want 0 (zero usage should skip)", gotCompletion)
+	}
+
+	// The metric families are always registered — verify specific labels are zero.
+	gotPrompt = testutil.ToFloat64(proxy.metrics.PromptTokensTotal.WithLabelValues("llama3:8b", "llama", "q4_k_m"))
+	if gotPrompt != 0 {
+		t.Errorf("prompt_tokens_total = %f, want 0 for zero-usage response", gotPrompt)
+	}
+
+	gotCompletion = testutil.ToFloat64(proxy.metrics.CompletionTokensTotal.WithLabelValues("llama3:8b", "llama", "q4_k_m"))
+	if gotCompletion != 0 {
+		t.Errorf("completion_tokens_total = %f, want 0 for zero-usage response", gotCompletion)
+	}
+}
+
+func TestProxy_V1ChatCompletionPath_ProxyElapsedFallback_TPSRecords(t *testing.T) {
+	// When Ollama's /v1/chat/completions response has tokens but no timing fields,
+	// TokensPerSecond should be computed using proxy-elapsed wall-clock time.
+	showSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/show" {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(ollama.ShowResponse{
+				Details: ollama.ModelDetails{Family: "llama", QuantizationLevel: "Q4_K_M"},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer showSrv.Close()
+
+	reg := prometheus.NewRegistry()
+	m := metrics.New(reg)
+	mc := NewModelCache(ollama.NewClient(showSrv.URL, false))
+
+	proxy := &Proxy{
+		cfg:     &config.Config{},
+		metrics: m,
+		mc:      mc,
+	}
+
+	resp := makeV1Resp("/v1/chat/completions", v1UsageBodyPartial("llama3:8b", 50, 200, nil, nil, nil))
+
+	// Simulate proxy-elapsed by attaching the timer cookie to resp.Request (mimics
+	// what the RoundTripper does when a real request round-trips through Ollama).
+	startMs := time.Now().UnixMilli() - 3 // pretend 3 milliseconds ago (UnixMilli is ms already)
+	resp.Request.AddCookie(&http.Cookie{
+		Name:  "X-Exporter-Timer",
+		Value: fmt.Sprint(startMs),
+	})
+
+	if err := proxy.modifyResponse(resp); err != nil {
+		t.Fatalf("modifyResponse: %v", err)
+	}
+	defer resp.Body.Close()
+
+	// Verify that OpenAITiming.ProxyElapsedMs is non-zero.
+	if resp.Request != nil {
+		for _, c := range resp.Request.Cookies() {
+			t.Logf("Cookie before modifyResponse: %s=%s", c.Name, c.Value)
+		}
+	}
+
+	// TPS = completion_tokens / proxy_elapsed_seconds = 200 / 0.003 ≈ 66,667
+	gotTPS := testutil.ToFloat64(m.TokensPerSecond.WithLabelValues("llama3:8b", "llama", "q4_k_m"))
+	wantTPS := float64(200) / 0.003
+	if gotTPS == 0 {
+		// Debug: dump all metrics to see what was actually recorded.
+		t.Log("=== dumping all metrics ===")
+		mfs, _ := reg.Gather()
+		for _, mf := range mfs {
+			t.Logf("--- metric family: %s (type: %v) ---", mf.GetName(), mf.GetType())
+			for _, m := range mf.GetMetric() {
+				labels := make([]string, 0, len(m.GetLabel()))
+				for _, l := range m.GetLabel() {
+					labels = append(labels, fmt.Sprintf("%s=%s", l.GetName(), l.GetValue()))
+				}
+				t.Logf("  metric: %s  labels=[%s] value=%f", mf.GetName(), strings.Join(labels, ", "), getMetricValue(m))
+			}
+		}
+		t.Log("=== end dump ===")
+		// Check if response has the cookie after modifyResponse.
+		if resp.Request != nil {
+			for _, c := range resp.Request.Cookies() {
+				t.Logf("cookie after modifyResponse: name=%s value=%s", c.Name, c.Value)
+			}
+		}
+		t.Fatalf("tokens_per_second = 0 (should have used proxy-elapsed)")
+	}
+	// Allow ±50% tolerance since proxy-elapsed includes HTTP round-trip overhead.
+	gotTPS = testutil.ToFloat64(m.TokensPerSecond.WithLabelValues("llama3:8b", "llama", "q4_k_m"))
+	if gotTPS < wantTPS*0.5 || gotTPS > wantTPS*1.5 {
+		t.Errorf("tokens_per_second = %f, want ~%f (±50%%)", gotTPS, wantTPS)
+	}
+
+	// Verify requests_total was recorded (RequestsTotal is a CounterVec).
+	got := testutil.ToFloat64(m.RequestsTotal.WithLabelValues("llama3:8b", "llama", "q4_k_m", "/v1/chat/completions"))
+	if got < 1 {
+		t.Errorf("requests_total = %f (want >= 1 -- proxy-elapsed fallback should always record)", got)
+	}
+
+	// Upstream duration should use proxy-elapsed (≈3 seconds), not zero.
+	mfs2, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	for _, mf := range mfs2 {
+		if mf.GetName() == "ollama_upstream_request_duration_seconds" {
+			sum := mf.GetMetric()[0].GetHistogram().GetSampleSum()
+			if sum < 0.001 || sum > 0.01 { // should be ≈0.003 seconds from proxy-elapsed
+				t.Errorf("upstream duration sum = %f (want ~0.003)", sum)
+			}
+		}
 	}
 }
